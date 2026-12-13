@@ -1,0 +1,66 @@
+"""Conditional edges for the AI coding agent LangGraph workflow."""
+
+from __future__ import annotations
+
+from ..state import AgentState
+
+
+def route_after_analyze(state: AgentState) -> str:
+    """Route after request analysis based on input category."""
+    category = state.dependency_info.get("input_category", "request")
+    if category == "error":
+        return "inspect_project"
+    return "inspect_project"
+
+
+def route_after_inspect(state: AgentState) -> str:
+    """Route project inspection toward error analysis or direct solution proposal."""
+    category = state.dependency_info.get("input_category", "request")
+    if category == "error":
+        return "investigate_error"
+    return "propose_solution"
+
+
+def route_after_user_input(state: AgentState) -> str:
+    """Route after user input — exit if the user chose to quit."""
+    if state.execution_status == "exited":
+        return "final_report"
+    return "analyze_request"
+
+
+def route_after_investigate(state: AgentState) -> str:
+    """Route after error investigation."""
+    if state.root_cause:
+        return "research_problem"
+    return "propose_solution"
+
+
+def route_after_research(state: AgentState) -> str:
+    """Route after research."""
+    return "propose_solution"
+
+
+def route_after_propose(state: AgentState) -> str:
+    """Route after proposing a solution — always request approval first."""
+    return "request_approval"
+
+
+def route_after_approval(state: AgentState) -> str:
+    """Route after approval — apply changes if approved, otherwise finish."""
+    if state.approval_status == "approved":
+        return "apply_changes"
+    return "final_report"
+
+
+def route_after_apply(state: AgentState) -> str:
+    """Route after applying changes — always validate."""
+    return "validate_changes"
+
+
+def route_after_validate(state: AgentState) -> str:
+    """Route after validation — retry or finish."""
+    if state.validation_status == "passed":
+        return "final_report"
+    if state.retry_count >= state.max_retries:
+        return "final_report"
+    return "propose_solution"

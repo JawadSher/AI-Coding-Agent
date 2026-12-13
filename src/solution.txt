@@ -1,0 +1,26 @@
+**What’s missing?**
+
+The request asks to “read the content of *D:\Coding‑Agent\dummy‑project\src\calculator.py* and fix the bugs.”
+However, the supplied context does **not** contain:
+
+* The **path** to the file inside the current project (the only known project root is `D:\Coding-Agent`).
+* The **file’s source code** (`target_file_content` is empty).
+
+Without the actual source code I cannot:
+
+1. **Identify the reported problem** (the bug that is currently causing a failure).
+2. **Inspect the file for any other defects** (syntax errors, logical mistakes, style issues, etc.).
+3. Propose concrete line‑by‑line edits.
+
+**Next steps**
+
+1. **Provide the file content** – either paste the full `calculator.py` source here or confirm that the file exists under the project directory (`D:\Coding-Agent\src\calculator.py` or another location inside the repository).
+2. If the file is located outside the current project (e.g., under a separate `dummy-project` folder that isn’t part of the repository), either move it into the project or give its full contents so it can be analyzed.
+
+Once the source is available, I will:
+
+* Run a quick static check to locate the immediate error.
+* Scan the entire file for any additional bugs or risky patterns (e.g., missing imports, incorrect exception handling, mutable default arguments, type‑hint mismatches, etc.).
+* Produce a detailed defect report that includes the file name, line numbers, why each issue is wrong, the exact edit to apply, and the expected outcome after the fix.
+
+**Please share the `calculator.py` source, and I’ll get right on fixing it.**
