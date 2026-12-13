@@ -12,32 +12,80 @@ class AgentState(BaseModel):
 
     # User request and project context
     user_request: str = Field(default="", description="Raw input from the developer")
-    project_directory: str | None = Field(default=None, description="Resolved project directory path")
-    current_file: str | None = Field(default=None, description="File currently being investigated/modified")
+    project_directory: str | None = Field(
+        default=None, description="Resolved project directory path"
+    )
+    current_file: str | None = Field(
+        default=None, description="File currently being investigated/modified"
+    )
 
     # Error analysis
-    error_message: str | None = Field(default=None, description="Terminal error or traceback provided by user")
-    root_cause: str | None = Field(default=None, description="Identified root cause of the problem")
-    relevant_code_snippets: list[str] = Field(default_factory=list, description="Code snippets relevant to the problem")
+    error_message: str | None = Field(
+        default=None, description="Terminal error or traceback provided by user"
+    )
+    root_cause: str | None = Field(
+        default=None, description="Identified root cause of the problem"
+    )
+    relevant_code_snippets: list[str] = Field(
+        default_factory=list, description="Code snippets relevant to the problem"
+    )
 
     # Dependency and project information
-    dependency_info: dict[str, Any] = Field(default_factory=dict, description="Project dependencies and config")
+    dependency_info: dict[str, Any] = Field(
+        default_factory=dict, description="Project dependencies and config"
+    )
 
     # Web research
-    research_results: list[str] = Field(default_factory=list, description="Tavily search results")
+    research_results: list[str] = Field(
+        default_factory=list, description="Tavily search results"
+    )
+    task_summary: str = Field(
+        default="",
+        description="Short rolling summary of work completed in the current task",
+    )
+    pending_tasks: list[str] = Field(
+        default_factory=list,
+        description="Remaining sub-tasks in a multi-step developer request",
+    )
 
     # Proposed solution
-    proposed_changes: str | None = Field(default=None, description="Description of proposed code changes")
-    approval_status: str = Field(default="pending", description="pending | approved | rejected")
-    modified_files: list[str] = Field(default_factory=list, description="Files modified during this session")
+    proposed_changes: str | None = Field(
+        default=None, description="Description of proposed code changes"
+    )
+    approval_status: str = Field(
+        default="pending", description="pending | approved | rejected"
+    )
+    planned_operations: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Structured edit operations proposed by the LLM",
+    )
+    operation_status: str = Field(
+        default="pending",
+        description="pending | generated | already_applied | no_operations",
+    )
+    approved_operations: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Operations approved for the current proposed solution",
+    )
+    modified_files: list[str] = Field(
+        default_factory=list, description="Files modified during this session"
+    )
 
     # Testing and validation
-    test_results: str | None = Field(default=None, description="Output from running tests")
-    validation_status: str = Field(default="pending", description="pending | passed | failed")
+    test_results: str | None = Field(
+        default=None, description="Output from running tests"
+    )
+    validation_status: str = Field(
+        default="pending", description="pending | passed | failed"
+    )
 
     # Retry management
-    retry_count: int = Field(default=0, description="Number of fix-and-validate attempts")
+    retry_count: int = Field(
+        default=0, description="Number of fix-and-validate attempts"
+    )
     max_retries: int = Field(default=5, description="Maximum allowed retry attempts")
 
     # Execution status
-    execution_status: str = Field(default="running", description="running | completed | failed | blocked")
+    execution_status: str = Field(
+        default="running", description="running | completed | failed | blocked"
+    )

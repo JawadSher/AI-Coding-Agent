@@ -7,20 +7,46 @@ import json
 from pathlib import Path
 from typing import Any
 
-from langgraph.types import interrupt
-
-from ..config import MAX_RETRIES
 from ..llm import LLMClient
+from ..response_log import reset_response_log
 from ..state import AgentState
 from ..tools import edit_ops, file_ops, project, terminal, web
 
 
+def append_task_summary(state: AgentState, summary: str) -> None:
+    """Append a short completed-step summary to the rolling task context."""
+    summary = " ".join(summary.split())
+    if not summary:
+        return
+    if len(summary) > 240:
+        summary = summary[:237].rstrip() + "..."
+    entries = [line.strip() for line in state.task_summary.split("\n") if line.strip()]
+    entries.append(summary)
+    state.task_summary = "\n".join(entries[-8:])
+
+
+def summarize_llm_error(exc: Exception) -> str:
+    """Return a concise, actionable LLM error without provider account metadata."""
+    message = str(exc)
+    if "429" in message or "rate_limit" in message.lower():
+        return "Groq rate limit reached (HTTP 429); check quota or retry later."
+    if "connection" in message.lower() or "timeout" in message.lower():
+        return "Could not connect to the LLM provider; check network access and retry."
+    return " ".join(message.split())[:240] or exc.__class__.__name__
+
+
 def user_input(state: AgentState) -> AgentState:
     """Accept the developer's input through the terminal."""
-    request = input(
-        "\nEnter your request (project directory, file path, error message, or coding request)\n"
-        "Type 'exit', 'quit', or 'q' to exit: "
-    ).strip()
+    try:
+        request = input(
+            "\nEnter your request (project directory, file path, error message, or coding request)\n"
+            "Type 'exit', 'quit', or 'q' to exit: "
+        ).strip()
+    except EOFError:
+        print("\nInput stream closed. Exiting the AI Coding Agent.")
+        state.user_request = ""
+        state.execution_status = "exited"
+        return state
 
     if request.lower() in {"exit", "quit", "q"}:
         print("Exiting the AI Coding Agent. Goodbye!")
@@ -28,65 +54,92 @@ def user_input(state: AgentState) -> AgentState:
         state.execution_status = "exited"
         return state
 
+    # Start logging only after a real task is entered. Resetting before input
+    # erases the previous task's log when the next input is just "q".
+    reset_response_log()
     state.user_request = request
-    answer = input(
-        "\nApprove targeted code modifications for this run? (yes/no): "
-    ).strip().lower()
-    state.approval_status = "approved" if answer in {"y", "yes"} else "rejected"
+    tasks = split_task_request(request)
+    if len(tasks) > 1:
+        state.user_request = tasks[0]
+        state.pending_tasks = tasks[1:]
+        append_task_summary(
+            state,
+            f"Split the developer request into {len(tasks)} ordered sub-tasks.",
+        )
+
+    if state.approval_status == "pending":
+        try:
+            answer = (
+                input("\nApprove targeted code modifications for this run? (yes/no): ")
+                .strip()
+                .lower()
+            )
+        except EOFError:
+            answer = "no"
+        state.approval_status = "approved" if answer in {"y", "yes"} else "rejected"
     state.execution_status = "running"
     return state
 
 
 def analyze_request(state: AgentState) -> AgentState:
-    """Determine whether the input is a directory, file, error message, or coding request."""
-    llm = LLMClient()
-    prompt = (
-        "Classify the following user input into one of: directory, file, error, request.\n"
-        "Input: {request}\n"
-        "Respond with only the category name."
-    ).format(request=state.user_request)
-    try:
-        category = llm.chat(
-            [{"role": "user", "content": prompt}],
-            log_section="1. Request Analysis",
-        ).strip().lower()
-    except Exception as exc:  # noqa: BLE001
-        category = "request"
-        state.execution_status = f"failed: {exc}"
-
-    # Heuristic overrides based on the raw input
+    """Classify obvious paths and errors without spending an LLM request."""
+    print("\nAnalyzing your request...")
     text = state.user_request
-    if os_path_exists(text):
-        if os_path_is_dir(text):
-            category = "directory"
-        elif os_path_is_file(text):
-            category = "file"
-    if "Traceback" in text or "Error:" in text or "Exception" in text:
+    direct_path = Path(text.strip().strip("\"'"))
+    if direct_path.is_dir():
+        category = "directory"
+    elif direct_path.is_file():
+        category = "file"
+    elif re.search(r"\b(?:\w*Error|\w*Exception)\s*:", text) or "Traceback" in text:
         category = "error"
+    else:
+        category = "request"
 
     state.execution_status = f"analyzed: {category}"
+    append_task_summary(
+        state,
+        f"Analyzed request as {category} and identified the current task scope.",
+    )
     # Store category in a lightweight way via the state's extra fields isn't possible with pydantic,
     # so we stash it in dependency_info for now.
     state.dependency_info["input_category"] = category
     return state
 
 
-def os_path_exists(text: str) -> bool:
-    from pathlib import Path
+def split_task_request(text: str) -> list[str]:
+    """Split a developer request into ordered numbered or named sub-tasks."""
+    normalized = " ".join(text.strip().split())
+    if not normalized:
+        return []
 
-    return Path(text).exists()
+    markers = list(
+        re.finditer(
+            r"\b(first|second|third|fourth|fifth)\b",
+            normalized,
+            flags=re.IGNORECASE,
+        )
+    )
+    if len(markers) < 2:
+        return [normalized]
 
-
-def os_path_is_dir(text: str) -> bool:
-    from pathlib import Path
-
-    return Path(text).is_dir()
-
-
-def os_path_is_file(text: str) -> bool:
-    from pathlib import Path
-
-    return Path(text).is_file()
+    tasks: list[str] = []
+    for index, marker in enumerate(markers):
+        start = marker.end()
+        end = (
+            markers[index + 1].start() if index + 1 < len(markers) else len(normalized)
+        )
+        task = normalized[start:end].strip()
+        task = re.sub(
+            r"^(?:task\s*(?:is\s*)?|is\s*)[:,-]?\s*",
+            "",
+            task,
+            flags=re.IGNORECASE,
+        )
+        task = re.sub(r"^\s*(?:&|and)\s+", "", task, flags=re.IGNORECASE)
+        task = task.strip(" .")
+        if task:
+            tasks.append(task)
+    return tasks or [normalized]
 
 
 def extract_target_file(text: str) -> Path | None:
@@ -122,14 +175,51 @@ def extract_target_file(text: str) -> Path | None:
     return None
 
 
+def extract_mentioned_file(text: str, project_root: Path) -> Path | None:
+    """Resolve an existing relative or named file mentioned in natural language."""
+    candidates: list[str] = []
+
+    for match in re.findall(
+        r"\b[\w./\\-]+\.[A-Za-z0-9]+\b",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        candidates.append(match)
+
+    for candidate in candidates:
+        normalized = (
+            candidate.replace("/", "\\") if "\\" not in candidate else candidate
+        )
+        relative = Path(normalized)
+        possible = project_root / relative
+        if possible.is_file():
+            return possible.resolve()
+
+        for match in project_root.rglob(relative.name):
+            if match.is_file():
+                return match.resolve()
+
+    direct = text.strip().strip("\"'")
+    direct_path = Path(direct)
+    if direct_path.is_file():
+        return direct_path.resolve()
+
+    return None
+
+
 def inspect_project(state: AgentState) -> AgentState:
     """Explore the project structure and gather dependency/config information."""
+    print("Inspecting the project...")
     target = state.user_request
     target_path = Path(target)
     traceback_match = re.search(r'File "([^"]+)", line ', target)
-    traceback_file = Path(traceback_match.group(1)).resolve() if traceback_match else None
+    traceback_file = (
+        Path(traceback_match.group(1)).resolve() if traceback_match else None
+    )
     if not (traceback_file and traceback_file.is_file()):
         traceback_file = extract_target_file(target)
+    if not (traceback_file and traceback_file.is_file()):
+        traceback_file = extract_mentioned_file(target, Path.cwd())
 
     if traceback_file and traceback_file.is_file():
         state.current_file = str(traceback_file)
@@ -143,7 +233,12 @@ def inspect_project(state: AgentState) -> AgentState:
         while current != current.parent:
             if any(
                 (current / marker).exists()
-                for marker in ("pyproject.toml", "package.json", "requirements.txt", ".git")
+                for marker in (
+                    "pyproject.toml",
+                    "package.json",
+                    "requirements.txt",
+                    ".git",
+                )
             ):
                 project_dir = str(current)
                 break
@@ -190,23 +285,35 @@ def inspect_project(state: AgentState) -> AgentState:
             state.dependency_info["target_file"] = state.current_file
 
     state.execution_status = "project_inspected"
+    append_task_summary(
+        state,
+        f"Inspected project {project_dir}"
+        + (
+            f" and loaded target file {state.current_file}"
+            if state.current_file
+            else ""
+        ),
+    )
     return state
 
 
 def investigate_error(state: AgentState) -> AgentState:
     """Analyze terminal errors/tracebacks and inspect relevant code."""
+    print("Investigating the error...")
     error = state.error_message or state.user_request
     if not error:
         state.execution_status = "no_error_to_investigate"
         return state
 
-    llm = LLMClient()
     prompt = (
         "Analyze the following error/traceback. Extract file paths, function names, "
         "module names, and line numbers. Identify the most likely source file and root cause.\n\n"
+        "Short task summary:\n"
+        f"{state.task_summary or 'No prior steps completed.'}\n\n"
         "Error:\n{error}\n\nRespond concisely."
     ).format(error=error)
     try:
+        llm = LLMClient()
         analysis = llm.chat(
             [{"role": "user", "content": prompt}],
             log_section="2. Error Investigation",
@@ -216,11 +323,16 @@ def investigate_error(state: AgentState) -> AgentState:
         state.root_cause = f"LLM analysis failed: {exc}"
 
     state.execution_status = "error_investigated"
+    append_task_summary(
+        state,
+        f"Investigated the error/root cause: {state.root_cause or 'not identified'}",
+    )
     return state
 
 
 def research_problem(state: AgentState) -> AgentState:
     """Optionally research the problem using Tavily web search."""
+    print("Checking current technical references...")
     query = state.root_cause or state.user_request
     if not query:
         state.execution_status = "nothing_to_research"
@@ -236,12 +348,16 @@ def research_problem(state: AgentState) -> AgentState:
         summaries.append(f"- {item['title']}: {item['content'][:300]} ({item['url']})")
     state.research_results = summaries
     state.execution_status = "researched"
+    append_task_summary(
+        state,
+        f"Retrieved {len(summaries)} focused technical research result(s).",
+    )
     return state
 
 
 def propose_solution(state: AgentState) -> AgentState:
     """Propose a solution based on gathered information."""
-    llm = LLMClient()
+    print("Preparing a focused solution...")
     target_file = state.dependency_info.get("target_file") or state.current_file
     target_content = (
         "\n\n".join(state.relevant_code_snippets)
@@ -250,16 +366,19 @@ def propose_solution(state: AgentState) -> AgentState:
     )
     context = {
         "user_request": state.user_request,
+        "task_summary": state.task_summary,
         "project_directory": state.project_directory,
         "error_message": state.error_message,
         "root_cause": state.root_cause,
         "target_file": target_file,
         "target_file_content": target_content,
+        "modified_files": state.modified_files,
         "config_files": state.dependency_info.get("config_files", {}),
         "research_results": state.research_results,
     }
     prompt = (
         "You are a senior AI coding agent. Based on the following context, investigate and propose targeted fixes.\n"
+        "Use task_summary as the concise record of work already completed. Do not repeat completed steps.\n"
         "First resolve the reported problem. Then inspect the complete target file content and identify every "
         "distinct bug or syntax risk in that file, not only the bug named in the error or request.\n"
         "Return only genuine defects supported by the file content. Describe each problem, exact file and line "
@@ -269,62 +388,164 @@ def propose_solution(state: AgentState) -> AgentState:
         "Context:\n{context}"
     ).format(context=context)
     try:
+        llm = LLMClient()
         proposal = llm.chat(
             [{"role": "user", "content": prompt}],
             log_section="3. Proposed Solution",
         )
         state.proposed_changes = proposal
     except Exception as exc:  # noqa: BLE001
-        state.proposed_changes = f"Proposal generation failed: {exc}"
-        state.execution_status = "proposal_failed"
+        detail = summarize_llm_error(exc)
+        state.proposed_changes = f"Proposal generation failed: {detail}"
+        state.execution_status = f"proposal_failed: {detail}"
+        return state
 
     state.execution_status = "solution_proposed"
+    append_task_summary(
+        state,
+        "Prepared a focused solution proposal and kept the proposal for approval.",
+    )
+    print("Solution proposal ready.")
     return state
 
 
 def request_approval(state: AgentState) -> AgentState:
-    """Display the proposal; approval is requested once for the whole run."""
-    print("\n" + "=" * 60)
-    print("PROPOSED SOLUTION:")
-    print(state.proposed_changes or "(no proposal)")
-    print("=" * 60)
+    """Display the proposal, generate a structured plan, and approve each LLM-chosen stage."""
+    print("\nGenerating the file-operation plan...")
+    operations = generate_edit_operations(state)
+    state.planned_operations = operations
+    state.approved_operations = []
 
-    if state.approval_status == "pending":
-        answer = input("\nApprove targeted changes for this run? (yes/no): ").strip().lower()
-        state.approval_status = "approved" if answer in {"y", "yes"} else "rejected"
+    if state.proposed_changes:
+        print("\nSOLUTION PROPOSAL:")
+        print(state.proposed_changes)
+
+    if not operations:
+        if state.operation_status == "already_applied":
+            state.approval_status = "approved"
+            state.execution_status = "changes_already_applied"
+            append_task_summary(
+                state,
+                "Confirmed proposed file changes are already present; skipped duplicate operations.",
+            )
+            print(
+                "\nThe proposed file changes are already present. No duplicate operation is needed."
+            )
+        elif state.operation_status == "generation_failed":
+            state.approval_status = "rejected"
+            append_task_summary(
+                state,
+                "Operation generation failed; stopped without changing files.",
+            )
+            print(
+                "\nCould not generate a valid file-operation plan. "
+                f"Task stopped safely: {state.execution_status}."
+            )
+        else:
+            state.approval_status = "rejected"
+            state.execution_status = "no_structured_operations"
+            append_task_summary(
+                state,
+                "No concrete file operation was generated; stopping this sub-task.",
+            )
+            print("\nThe model proposed no file changes. Task stopped safely.")
+        return state
+
+    print("\nSTRUCTURED FILE OPERATIONS:")
+    approved: list[dict[str, Any]] = []
+    for index, operation in enumerate(operations, start=1):
+        op = str(operation.get("operation", "")).strip().upper()
+        path = str(operation.get("path", "")).strip()
+        stage = str(
+            operation.get("approval_stage", "")
+        ).strip() or default_approval_stage(op)
+        reason = str(operation.get("approval_reason", "")).strip()
+
+        print(f"\n[{index}] Stage: {stage}")
+        print(f"    Action: {op}")
+        print(f"    Path: {path}")
+        if reason:
+            print(f"    LLM reason: {reason}")
+
+        try:
+            answer = (
+                input(f"\nApprove this {stage.replace('_', ' ')} stage? (yes/no): ")
+                .strip()
+                .lower()
+            )
+        except EOFError:
+            answer = "no"
+        if answer in {"y", "yes"}:
+            approved.append(operation)
+
+    state.approved_operations = approved
+    if approved:
+        state.approval_status = "approved"
+        append_task_summary(
+            state,
+            f"Developer approved {len(approved)} of {len(operations)} planned file operation(s).",
+        )
+    else:
+        state.approval_status = "rejected"
+        append_task_summary(state, "Developer rejected all proposed file operations.")
     return state
 
 
-def apply_changes(state: AgentState) -> AgentState:
-    """Apply the approved changes using targeted file edits."""
-    if state.approval_status != "approved":
-        state.execution_status = "changes_not_approved"
-        return state
+def default_approval_stage(operation: str) -> str:
+    """Map an edit operation to a safe approval-stage label."""
+    return {
+        "CREATE_FILE": "create_file",
+        "DELETE_FILE": "delete_file",
+        "INSERT_LINES": "insert_content",
+        "REPLACE_LINES": "replace_content",
+        "REPLACE_TEXT": "edit_file",
+    }.get(operation, "edit_file")
 
-    llm = LLMClient()
+
+def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
+    """Ask the LLM for exact JSON edit operations and approval-stage metadata."""
+    state.operation_status = "pending"
     prompt = (
-        "Generate a JSON array of exact file edit operations for the proposed solution below.\n"
+        "Generate a JSON array of exact file operations for the proposed solution below.\n"
         "Do not include Markdown fences or explanations.\n"
         "Use this schema:\n"
-        '[{"operation":"REPLACE_TEXT","path":"src/example.py","old_text":"exact text","new_text":"exact replacement"},'
-        '{"operation":"REPLACE_LINES","path":"src/example.py","start_line":20,"end_line":25,"new_content":"complete replacement lines"},'
-        '{"operation":"INSERT_LINES","path":"src/example.py","line_number":10,"content":"code to insert"},'
-        '{"operation":"CREATE_FILE","path":"src/example.py","content":"complete file content"}]\n'
-        "Preserve Python indentation exactly. Return multiline strings as JSON strings, not escaped shell commands.\n"
-        "Only edit the approved project files. Never include secrets or unrelated files.\n\n"
+        '[{"operation":"REPLACE_TEXT","path":"src/example.py","old_text":"exact text","new_text":"exact replacement",'
+        '"approval_stage":"edit_file","approval_reason":"Correct the named defect without replacing unrelated code"},'
+        '{"operation":"REPLACE_LINES","path":"src/example.py","start_line":20,"end_line":25,"new_content":"complete replacement lines",'
+        '"approval_stage":"replace_content","approval_reason":"Replace the faulty function block"},'
+        '{"operation":"INSERT_LINES","path":"src/example.py","line_number":10,"content":"code to insert",'
+        '"approval_stage":"insert_content","approval_reason":"Add the missing initialization"},'
+        '{"operation":"CREATE_FILE","path":"src/example.py","content":"complete file content",'
+        '"approval_stage":"create_file","approval_reason":"Create a new module required by the solution"},'
+        '{"operation":"DELETE_FILE","path":"src/example.py",'
+        '"approval_stage":"delete_file","approval_reason":"Remove an obsolete file"}]\n'
+        "Choose the approval_stage according to the actual side effect. Use one of: create_file, "
+        "edit_file, replace_content, insert_content, delete_file. Include a short approval_reason for every operation.\n"
+        "Only create or edit files inside the approved project. Prefer targeted modifications. "
+        "CREATE_FILE must include complete valid content. Never include secrets or unrelated files.\n\n"
+        "Short task summary of completed work:\n"
+        f"{state.task_summary or 'No prior steps completed.'}\n\n"
+        "Approved project:\n"
+        f"{state.project_directory or ''}\n\n"
+        "Target file path:\n"
+        f"{state.dependency_info.get('target_file') or state.current_file or 'not identified'}\n\n"
+        "Current target file content (use exact text for replacements):\n"
+        f"{'\n\n'.join(state.relevant_code_snippets) or 'No target file content was loaded.'}\n\n"
         "Proposed solution:\n"
         f"{state.proposed_changes or ''}"
     )
+
     try:
+        llm = LLMClient()
         operations_text = llm.chat(
             [{"role": "user", "content": prompt}],
             log_section="4. Generated Edit Operations",
         )
     except Exception as exc:  # noqa: BLE001
-        state.execution_status = f"apply_failed: {exc}"
-        return state
-
-    project_dir = state.project_directory or str(Path.cwd())
+        detail = summarize_llm_error(exc)
+        state.operation_status = "generation_failed"
+        state.execution_status = f"operation_generation_failed: {detail}"
+        return []
 
     operations_text = operations_text.strip()
     if operations_text.startswith("```"):
@@ -337,12 +558,140 @@ def apply_changes(state: AgentState) -> AgentState:
 
     try:
         operations = json.loads(operations_text)
-        if not isinstance(operations, list):
-            raise ValueError("Edit operations must be a JSON array.")
-    except (json.JSONDecodeError, ValueError) as exc:
-        state.execution_status = f"apply_error: invalid JSON edit operations: {exc}"
+    except json.JSONDecodeError:
+        # Models occasionally wrap otherwise valid JSON in a short preamble.
+        # Recover only a complete JSON array/object; never infer edits from prose.
+        candidates = [
+            (operations_text.find("["), operations_text.rfind("]"), "array"),
+            (operations_text.find("{"), operations_text.rfind("}"), "object"),
+        ]
+        operations = None
+        for start, end, _kind in candidates:
+            if start < 0 or end < start:
+                continue
+            try:
+                operations = json.loads(operations_text[start : end + 1])
+                break
+            except json.JSONDecodeError:
+                continue
+        if operations is None:
+            state.operation_status = "generation_failed"
+            state.execution_status = "operation_generation_failed: model returned invalid JSON"
+            return []
+
+    if isinstance(operations, dict):
+        operations = operations.get("operations")
+
+    if not isinstance(operations, list):
+        state.operation_status = "generation_failed"
+        state.execution_status = "operation_generation_failed: expected a JSON array of operations"
+        return []
+
+    supported = {
+        "REPLACE_TEXT",
+        "REPLACE_LINES",
+        "INSERT_LINES",
+        "CREATE_FILE",
+        "DELETE_FILE",
+    }
+    supported_stages = {
+        "create_file",
+        "edit_file",
+        "replace_content",
+        "insert_content",
+        "delete_file",
+    }
+    normalized: list[dict[str, Any]] = []
+    for operation in operations:
+        if not isinstance(operation, dict):
+            continue
+        op = str(operation.get("operation", "")).strip().upper()
+        if op not in supported:
+            continue
+
+        project_dir = Path(state.project_directory or Path.cwd())
+        path_part = str(operation.get("path", "")).strip()
+        target = Path(path_part)
+        if not target.is_absolute():
+            target = project_dir / target
+        target = target.resolve()
+
+        # CREATE_FILE is idempotent: never ask for approval again after the
+        # file and its content have already been created successfully.
+        if op == "CREATE_FILE" and target.is_file():
+            try:
+                existing = target.read_text(encoding="utf-8")
+                proposed = str(operation.get("content", ""))
+                if existing == proposed:
+                    state.operation_status = "already_applied"
+                    continue
+                if existing != proposed:
+                    operation = dict(operation)
+                    operation["operation"] = "REPLACE_TEXT"
+                    operation["old_text"] = existing
+                    operation["new_text"] = proposed
+                    operation["approval_stage"] = "edit_file"
+                    operation["approval_reason"] = (
+                        "The file already exists, so replace its complete content instead "
+                        "of duplicating CREATE_FILE approval."
+                    )
+                    op = "REPLACE_TEXT"
+            except OSError, UnicodeDecodeError:
+                pass
+
+        if op == "INSERT_LINES" and target.is_file():
+            try:
+                existing = target.read_text(encoding="utf-8")
+                content = str(operation.get("content", "")).strip()
+                if content and content in existing:
+                    state.operation_status = "already_applied"
+                    continue
+            except OSError, UnicodeDecodeError:
+                pass
+
+        # Replacements whose exact old_text is already gone were completed
+        # in a previous pass. Do not present them for approval again.
+        if op == "REPLACE_TEXT" and target.is_file():
+            old_text = str(operation.get("old_text", ""))
+            if old_text:
+                try:
+                    if old_text not in target.read_text(encoding="utf-8"):
+                        continue
+                except OSError, UnicodeDecodeError:
+                    pass
+
+        stage = str(operation.get("approval_stage", "")).strip()
+        if stage not in supported_stages:
+            stage = default_approval_stage(op)
+        normalized_operation = dict(operation)
+        normalized_operation["operation"] = op
+        normalized_operation["approval_stage"] = stage
+        normalized_operation["approval_reason"] = str(
+            operation.get("approval_reason", "")
+        ).strip()
+        normalized.append(normalized_operation)
+    if normalized:
+        state.operation_status = "generated"
+    elif state.operation_status == "pending":
+        state.operation_status = "no_operations"
+    return normalized
+
+
+def apply_changes(state: AgentState) -> AgentState:
+    """Apply the approved changes using targeted file edits."""
+    if state.approval_status != "approved":
+        state.execution_status = "changes_not_approved"
         return state
 
+    project_dir = state.project_directory or str(Path.cwd())
+    operations = state.approved_operations
+    if not operations:
+        state.execution_status = "changes_already_applied"
+        state.validation_status = "passed"
+        return state
+    print("\nApplying approved file operations...")
+
+    operation_failed = False
     for operation in operations:
         if not isinstance(operation, dict):
             continue
@@ -377,6 +726,11 @@ def apply_changes(state: AgentState) -> AgentState:
                     str(operation.get("content", "")),
                     base=project_dir,
                 )
+            elif op == "DELETE_FILE":
+                result = edit_ops.delete_file(
+                    path_part,
+                    base=project_dir,
+                )
             else:
                 result = {"success": False, "error": f"Unsupported operation: {op}"}
         except (TypeError, ValueError) as exc:
@@ -386,14 +740,24 @@ def apply_changes(state: AgentState) -> AgentState:
             if path_part and path_part not in state.modified_files:
                 state.modified_files.append(path_part)
         else:
+            operation_failed = True
             state.execution_status = f"apply_error: {result.get('error')}"
 
+    if operation_failed:
+        return state
+
     state.execution_status = "changes_applied"
+    append_task_summary(
+        state,
+        f"Applied approved operations to {len(state.modified_files)} file(s): "
+        + (", ".join(state.modified_files) or "none"),
+    )
     return state
 
 
 def validate_changes(state: AgentState) -> AgentState:
     """Run tests and syntax checks to validate the changes."""
+    print("Validating the changes...")
     project_dir = state.project_directory or str(Path.cwd())
 
     # Syntax check modified files
@@ -406,18 +770,19 @@ def validate_changes(state: AgentState) -> AgentState:
             state.test_results = f"Syntax error in {file_path}: {result.get('error')}"
             state.validation_status = "failed"
             state.execution_status = "validation_failed"
+            append_task_summary(
+                state,
+                f"Validation failed because {file_path} has a syntax error.",
+            )
             return state
-    
+
     test_files = [
         path
         for path in Path(project_dir).rglob("*")
         if path.is_file()
-        and (
-            path.name.startswith("test_")
-            or path.name.endswith("_test.py")
-        )
+        and (path.name.startswith("test_") or path.name.endswith("_test.py"))
     ]
-    
+
     if test_files:
         test_result = terminal.run_tests(project_dir)
         state.test_results = (
@@ -428,9 +793,15 @@ def validate_changes(state: AgentState) -> AgentState:
         if test_result.get("returncode") == 0:
             state.validation_status = "passed"
             state.execution_status = "validated"
+            append_task_summary(
+                state, "Validation passed: project tests completed successfully."
+            )
         else:
             state.validation_status = "failed"
             state.execution_status = "validation_failed"
+            append_task_summary(
+                state, "Validation failed: project tests returned an error."
+            )
         return state
 
     run_results: list[str] = []
@@ -457,6 +828,10 @@ def validate_changes(state: AgentState) -> AgentState:
             state.test_results = "\n\n".join(run_results)
             state.validation_status = "failed"
             state.execution_status = "validation_failed"
+            append_task_summary(
+                state,
+                f"Direct execution validation failed for {resolved_path}.",
+            )
             return state
 
     state.test_results = (
@@ -466,7 +841,41 @@ def validate_changes(state: AgentState) -> AgentState:
     )
     state.validation_status = "passed"
     state.execution_status = "validated"
+    append_task_summary(
+        state,
+        "Validation passed: syntax/direct execution checks completed.",
+    )
 
+    return state
+
+
+def prepare_next_task(state: AgentState) -> AgentState:
+    """Move from a successful sub-task to the next requested sub-task."""
+    if not state.pending_tasks:
+        state.execution_status = "completed"
+        return state
+
+    next_task = state.pending_tasks.pop(0)
+    state.user_request = next_task
+    state.project_directory = None
+    state.current_file = None
+    state.error_message = None
+    state.root_cause = None
+    state.relevant_code_snippets = []
+    state.research_results = []
+    state.proposed_changes = None
+    state.approved_operations = []
+    state.planned_operations = []
+    state.operation_status = "pending"
+    state.modified_files = []
+    state.test_results = None
+    state.validation_status = "pending"
+    state.execution_status = "running_next_task"
+    append_task_summary(
+        state,
+        f"Completed previous sub-task; starting next sub-task: {next_task}",
+    )
+    print(f"\nStarting next sub-task: {next_task}")
     return state
 
 
@@ -474,6 +883,7 @@ def retry_or_finish(state: AgentState) -> AgentState:
     """Decide whether to retry or finish based on validation and retry count."""
     if state.validation_status == "passed":
         state.execution_status = "completed"
+        append_task_summary(state, "Task completed successfully after validation.")
         return "final_report"
 
     if state.retry_count >= state.max_retries:
@@ -482,21 +892,25 @@ def retry_or_finish(state: AgentState) -> AgentState:
 
     state.retry_count += 1
     state.execution_status = f"retry_{state.retry_count}"
+    append_task_summary(
+        state,
+        f"Validation failed; starting controlled retry {state.retry_count}/{state.max_retries}.",
+    )
     return "propose_solution"
 
 
 def final_report(state: AgentState) -> AgentState:
     """Provide a concise final report."""
-    print("\n" + "=" * 60)
-    print("FINAL REPORT")
-    print("=" * 60)
-    print(f"Original problem: {state.user_request}")
-    print(f"Root cause: {state.root_cause or 'N/A'}")
-    print(f"Files modified: {', '.join(state.modified_files) if state.modified_files else 'None'}")
-    print(f"Proposed changes: {state.proposed_changes or 'N/A'}")
-    print(f"Test results: {state.test_results or 'N/A'}")
-    print(f"Validation status: {state.validation_status}")
-    print(f"Execution status: {state.execution_status}")
-    print(f"Retry count: {state.retry_count}/{state.max_retries}")
-    print("=" * 60 + "\n")
+    modified = ", ".join(state.modified_files) if state.modified_files else "None"
+    append_task_summary(
+        state,
+        f"Finalized task: validation={state.validation_status}, "
+        f"modified files={len(state.modified_files)}.",
+    )
+    print("\nFINAL REPORT")
+    print(f"  Files modified: {modified}")
+    print(f"  Validation: {state.validation_status}")
+    print(f"  Status: {state.execution_status}")
+    print(f"  Retries: {state.retry_count}/{state.max_retries}")
+    print("  Full details: response.md\n")
     return state

@@ -22,6 +22,7 @@ def build_graph() -> StateGraph:
     workflow.add_node("request_approval", nodes.request_approval)
     workflow.add_node("apply_changes", nodes.apply_changes)
     workflow.add_node("validate_changes", nodes.validate_changes)
+    workflow.add_node("prepare_next_task", nodes.prepare_next_task)
     workflow.add_node("final_report", nodes.final_report)
 
     # Entry point
@@ -63,7 +64,14 @@ def build_graph() -> StateGraph:
         },
     )
     workflow.add_edge("research_problem", "propose_solution")
-    workflow.add_edge("propose_solution", "request_approval")
+    workflow.add_conditional_edges(
+        "propose_solution",
+        edges.route_after_propose,
+        {
+            "request_approval": "request_approval",
+            "final_report": "final_report",
+        },
+    )
 
     workflow.add_conditional_edges(
         "request_approval",
@@ -73,16 +81,25 @@ def build_graph() -> StateGraph:
             "final_report": "final_report",
         },
     )
-    workflow.add_edge("apply_changes", "validate_changes")
+    workflow.add_conditional_edges(
+        "apply_changes",
+        edges.route_after_apply,
+        {
+            "validate_changes": "validate_changes",
+            "final_report": "final_report",
+        },
+    )
 
     workflow.add_conditional_edges(
         "validate_changes",
         edges.route_after_validate,
         {
             "propose_solution": "propose_solution",
+            "prepare_next_task": "prepare_next_task",
             "final_report": "final_report",
         },
     )
+    workflow.add_edge("prepare_next_task", "inspect_project")
     workflow.add_edge("final_report", END)
 
     return workflow.compile()

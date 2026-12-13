@@ -5,11 +5,43 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from coding_agent.graph.nodes import extract_target_file, inspect_project
+from coding_agent.graph.nodes import (
+    extract_mentioned_file,
+    extract_target_file,
+    inspect_project,
+    split_task_request,
+)
+from coding_agent.graph.edges import route_after_validate
 from coding_agent.state import AgentState
 
 
 class TargetFileExtractionTests(unittest.TestCase):
+    def test_splits_first_and_second_tasks(self) -> None:
+        request = (
+            "First fix the calculator.py bugs. "
+            "Second task is to create a ten table Python file."
+        )
+        tasks = split_task_request(request)
+
+        self.assertEqual(
+            tasks,
+            [
+                "fix the calculator.py bugs",
+                "to create a ten table Python file",
+            ],
+        )
+
+    def test_resolves_filename_mentioned_without_full_path(self) -> None:
+        project = Path(r"D:\Coding-Agent")
+        target = extract_mentioned_file(
+            "fix all bugs in calculator.py",
+            project,
+        )
+        self.assertEqual(
+            target,
+            (project / "dummy-project" / "src" / "calculator.py").resolve(),
+        )
+
     def test_extracts_quoted_absolute_windows_path(self) -> None:
         target = r"D:\Coding-Agent\dummy-project\src\calculator.py"
         if not Path(target).is_file():
@@ -32,7 +64,9 @@ class TargetFileExtractionTests(unittest.TestCase):
         result = inspect_project(state)
 
         self.assertEqual(result.current_file, str(Path(target).resolve()))
-        self.assertEqual(result.dependency_info["target_file"], str(Path(target).resolve()))
+        self.assertEqual(
+            result.dependency_info["target_file"], str(Path(target).resolve())
+        )
         self.assertTrue(result.relevant_code_snippets)
         self.assertIn("def divide", result.relevant_code_snippets[0])
 

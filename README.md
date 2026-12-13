@@ -46,6 +46,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Automatic investigation of the complete target file
 - Strict approved-project path boundaries
 - Targeted text, line, insertion, and file creation operations
+- LLM-decided approval stages for create, edit, insert, replace, and delete operations
 - Pre-write syntax validation
 - Automatic backup creation before edits
 - Python formatting with Black
@@ -217,6 +218,8 @@ quit
 q
 ```
 
+After a task finishes, the agent starts a new prompt automatically instead of closing. Enter one of the exit commands to end the session.
+
 ---
 
 ## Example Inputs
@@ -236,6 +239,8 @@ The agent supports:
 - Traceback and exception analysis
 - Natural-language bug requests
 - Source-file modifications after approval
+- New-file creation after approval
+- Targeted content insertion and replacement after approval
 - Related bug discovery within the target file
 
 ---
@@ -248,12 +253,32 @@ At the start of a coding request, the agent asks for one run-level approval:
 Approve targeted code modifications for this run? (yes/no):
 ```
 
-After approval:
+After the run is approved, the agent generates a structured operation plan and asks for approval for every LLM-defined side-effect stage:
 
-- The agent applies the approved solution automatically.
-- It does not ask for yes/no approval again for each retry.
-- A rejected request produces no file modifications.
-- Failed modifications stay within the configured retry limit.
+```text
+[1] Stage: create_file
+    Action: CREATE_FILE
+    Path: src/new_module.py
+    LLM reason: Create the module required by the solution
+
+Approve this create file stage? (yes/no):
+```
+
+Supported approval stages include:
+
+- `create_file`
+- `edit_file`
+- `replace_content`
+- `insert_content`
+- `delete_file`
+
+Each stage has to be approved before its operation is applied. Rejecting all stages produces no file modifications; rejecting one stage leaves the other approved stages unaffected.
+
+The plan is idempotent:
+
+- An exact existing `CREATE_FILE` result is detected and is not presented for approval again.
+- An existing file with different content is converted into a normal edit operation instead of a duplicate create operation.
+- Once a task has validated successfully, the agent continues to the next prompt rather than reprocessing the same operation plan.
 
 The developer remains in control of the target scope and can use `exit`, `quit`, or `q` to stop the session.
 
@@ -261,7 +286,9 @@ The developer remains in control of the target scope and can use `exit`, `quit`,
 
 ## Streaming and Response Log
 
-LLM responses stream directly into the terminal and are also appended in real time to [`response.md`](response.md).
+Full LLM responses are appended to [`response.md`](response.md). The terminal shows only short progress updates and essential approval, validation, and final-report information.
+
+The agent maintains a short rolling `task_summary` across LangGraph nodes. It is passed into later prompts so each step knows which files, errors, operations, approvals, and validations have already completed. [`response.md`](response.md) is cleared before every new task and contains only the current task's prompt and response exchanges.
 
 The log includes:
 

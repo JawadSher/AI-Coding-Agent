@@ -42,6 +42,8 @@ def route_after_research(state: AgentState) -> str:
 
 def route_after_propose(state: AgentState) -> str:
     """Route after proposing a solution — always request approval first."""
+    if state.execution_status.startswith("proposal_failed"):
+        return "final_report"
     return "request_approval"
 
 
@@ -53,13 +55,17 @@ def route_after_approval(state: AgentState) -> str:
 
 
 def route_after_apply(state: AgentState) -> str:
-    """Route after applying changes — always validate."""
+    """Validate only when every approved file operation was applied."""
+    if state.execution_status.startswith("apply_error"):
+        return "final_report"
     return "validate_changes"
 
 
 def route_after_validate(state: AgentState) -> str:
     """Route after validation — retry or finish."""
     if state.validation_status == "passed":
+        if state.pending_tasks:
+            return "prepare_next_task"
         return "final_report"
     if state.retry_count >= state.max_retries:
         return "final_report"

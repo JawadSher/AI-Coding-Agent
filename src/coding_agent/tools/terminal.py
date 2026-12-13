@@ -10,7 +10,9 @@ from typing import Any
 from .formatting import detect_language, validate_syntax
 
 
-def run_command(command: str, working_directory: str | Path | None = None) -> dict[str, Any]:
+def run_command(
+    command: str, working_directory: str | Path | None = None
+) -> dict[str, Any]:
     """Run a shell command and capture its output.
 
     Returns a dict with 'stdout', 'stderr', 'returncode', and 'error'.
@@ -35,15 +37,23 @@ def run_command(command: str, working_directory: str | Path | None = None) -> di
 
 
 def run_tests(working_directory: str | Path | None = None) -> dict[str, Any]:
-    """Run pytest in the working directory and capture results."""
-    if importlib.util.find_spec("pytest") is None:
-        return {
-            "stdout": "",
-            "stderr": "pytest is not installed.",
-            "returncode": None,
-            "error": "Test runner unavailable",
-        }
-    return run_command("python -m pytest -q", working_directory)
+    """Run the available test runner in the working directory."""
+    if importlib.util.find_spec("pytest") is not None:
+        return run_command("python -m pytest -q", working_directory)
+
+    tests_directory = Path(working_directory or Path.cwd()) / "tests"
+    if tests_directory.is_dir():
+        return run_command(
+            "python -m unittest discover -s tests -v",
+            working_directory,
+        )
+
+    return {
+        "stdout": "",
+        "stderr": "No pytest or unittest test suite is available.",
+        "returncode": None,
+        "error": "Test runner unavailable",
+    }
 
 
 def check_python_syntax(path: str | Path) -> dict[str, Any]:

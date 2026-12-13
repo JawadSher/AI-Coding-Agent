@@ -29,12 +29,16 @@ def _is_within_base(file_path: Path, base: Path) -> bool:
 def _validate_target(file_path: Path, base: Path | None) -> str | None:
     """Validate that the target file is within the allowed base directory."""
     if base is None:
-        return "No base directory specified; cannot operate outside a project directory."
+        return (
+            "No base directory specified; cannot operate outside a project directory."
+        )
     base_resolved = base if base.is_absolute() else Path.cwd() / base
     base_resolved = base_resolved.resolve()
     file_resolved = file_path.resolve()
     if not _is_within_base(file_resolved, base_resolved):
-        return f"Access denied: {file_resolved} is outside the approved project directory."
+        return (
+            f"Access denied: {file_resolved} is outside the approved project directory."
+        )
     return None
 
 
@@ -89,7 +93,11 @@ def replace_text(
                 return {"success": False, "diff": "", "error": err}
 
         if not file_path.exists():
-            return {"success": False, "diff": "", "error": f"File does not exist: {file_path}"}
+            return {
+                "success": False,
+                "diff": "",
+                "error": f"File does not exist: {file_path}",
+            }
         if not file_path.is_file():
             return {"success": False, "diff": "", "error": f"Not a file: {file_path}"}
 
@@ -132,7 +140,11 @@ def replace_lines(
                 return {"success": False, "diff": "", "error": err}
 
         if not file_path.exists():
-            return {"success": False, "diff": "", "error": f"File does not exist: {file_path}"}
+            return {
+                "success": False,
+                "diff": "",
+                "error": f"File does not exist: {file_path}",
+            }
         if not file_path.is_file():
             return {"success": False, "diff": "", "error": f"Not a file: {file_path}"}
 
@@ -140,7 +152,11 @@ def replace_lines(
         start = max(1, start_line)
         end = min(len(lines), end_line)
         if start > end:
-            return {"success": False, "diff": "", "error": f"Invalid line range: {start_line}-{end_line}"}
+            return {
+                "success": False,
+                "diff": "",
+                "error": f"Invalid line range: {start_line}-{end_line}",
+            }
 
         original = "".join(lines)
         replacement_lines = new_content.splitlines(keepends=True)
@@ -171,7 +187,11 @@ def insert_lines(
                 return {"success": False, "diff": "", "error": err}
 
         if not file_path.exists():
-            return {"success": False, "diff": "", "error": f"File does not exist: {file_path}"}
+            return {
+                "success": False,
+                "diff": "",
+                "error": f"File does not exist: {file_path}",
+            }
         if not file_path.is_file():
             return {"success": False, "diff": "", "error": f"Not a file: {file_path}"}
 
@@ -190,8 +210,10 @@ def insert_lines(
         return {"success": False, "diff": "", "error": str(exc)}
 
 
-def create_file(path: str | Path, content: str, base: str | Path | None = None) -> dict[str, Any]:
-    """Create a new file with content. Fails if the file already exists."""
+def create_file(
+    path: str | Path, content: str, base: str | Path | None = None
+) -> dict[str, Any]:
+    """Create a new file, or verify that an existing file already has the exact content."""
     try:
         file_path = _resolve_path(path, base)
         base_path = Path(base).resolve() if base else None
@@ -201,7 +223,19 @@ def create_file(path: str | Path, content: str, base: str | Path | None = None) 
                 return {"success": False, "error": err}
 
         if file_path.exists():
-            return {"success": False, "error": f"File already exists: {file_path}"}
+            if not file_path.is_file():
+                return {"success": False, "error": f"Not a file: {file_path}"}
+            existing = file_path.read_text(encoding="utf-8")
+            if existing == content:
+                return {
+                    "success": True,
+                    "error": None,
+                    "already_present": True,
+                }
+            return {
+                "success": False,
+                "error": f"File already exists with different content: {file_path}",
+            }
 
         # Create parent directories if needed
         file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -242,7 +276,9 @@ def delete_file(path: str | Path, base: str | Path | None = None) -> dict[str, A
         return {"success": False, "error": str(exc)}
 
 
-def get_file_diff(path: str | Path, proposed_content: str, base: str | Path | None = None) -> dict[str, Any]:
+def get_file_diff(
+    path: str | Path, proposed_content: str, base: str | Path | None = None
+) -> dict[str, Any]:
     """Generate a diff between the current file content and proposed content without writing."""
     try:
         file_path = _resolve_path(path, base)

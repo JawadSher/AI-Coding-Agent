@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 from groq import Groq
@@ -23,7 +22,9 @@ class LLMClient:
         if api_key is None:
             api_key = GROQ_API_KEY
         if not api_key:
-            raise ValueError("GROQ_API_KEY is not configured. Set it in your .env file.")
+            raise ValueError(
+                "GROQ_API_KEY is not configured. Set it in your .env file."
+            )
         self._client = Groq(api_key=api_key)
         self.model = model
 
@@ -33,7 +34,7 @@ class LLMClient:
         temperature: float = 0.2,
         max_tokens: int = 2048,
         log_section: str = "LLM Response",
-        stream: bool = True,
+        stream: bool = False,
     ) -> str:
         """Send a chat completion request and return the assistant's reply text."""
         if not stream:
@@ -65,14 +66,9 @@ class LLMClient:
                 if not chunk:
                     continue
                 chunks.append(chunk)
-                sys.stdout.write(chunk)
-                sys.stdout.flush()
                 append_stream_chunk(chunk)
         finally:
             finish_streamed_response()
-
-        sys.stdout.write("\n")
-        sys.stdout.flush()
         return "".join(chunks)
 
     def structured_chat(
