@@ -1,6 +1,6 @@
 <div align="center">
 
-# AI Coding Agent
+# HashCode
 
 **A terminal-first AI software engineer powered by Python, LangGraph, Groq, and Tavily**
 
@@ -19,7 +19,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 
 ## Overview
 
-**AI Coding Agent** is an interactive, tool-using coding assistant built with LangGraph. It accepts a project directory, source file, traceback, or natural-language bug request, then follows a controlled investigation workflow:
+**HashCode** is an interactive, tool-using coding assistant built with LangGraph. It accepts a project directory, source file, traceback, or natural-language bug request, then follows a controlled investigation workflow:
 
 1. Classifies the developer's request.
 2. Inspects only the relevant project files and configuration.
