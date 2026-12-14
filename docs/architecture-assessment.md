@@ -18,7 +18,12 @@ pyproject.toml              uv project; deps: groq, langgraph, python-dotenv,
 src/coding_agent/
   cli.py                    task loop, initial state, thread_id, log reset
   config.py                 env loading + all tunables (model, modes, budgets)
-  context.py                instructions + @mentions + budgeted assembly
+  context/
+    __init__.py             instructions + @mentions + budgeted assembly
+    project.py              language/framework/PM/command/Git discovery
+    instructions.py         project instruction files (untrusted content)
+    retrieval.py            symbol-based code retrieval + local imports
+    compaction.py           token awareness, tool-output bounds, history compaction
   events.py                 JSONL event log (events.jsonl)
   llm.py                    Groq wrapper: chat / structured_chat / chat_with_tools
   permissions/
@@ -235,6 +240,19 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 | W12 | Verification lacks lint/format step and diff inspection; recovery is retry-to-propose only | `validate_changes` | Phase 8 |
 | W13 | `route_after_analyze` returns `inspect_project` on both branches (dead conditional); `retry_or_finish` node is defined but not wired into the graph | `edges.py`, `builder.py` | Phase 3 cleanup |
 | W14 | Encoding/line-endings not preserved on writes; rollback is manual `.bak` rename only | `edit_ops._write_validated` | Phase 7 |
+
+> **Phase 5 update:** the `context/` package implements project discovery
+> (`project.py`: languages, frameworks, package managers, config files,
+> structure, important directories, test/build commands, read-only Git
+> status), untrusted instruction loading (`instructions.py`), symbol-based
+> relevant-code retrieval with imports/local dependencies (`retrieval.py`),
+> and token-aware history/tool-result compaction (`compaction.py`). The graph
+> stores a typed project profile, retrieved code, inspected files, context
+> token estimate, and compaction count on `AgentState`. Runtime messages are
+> compacted near the budget while preserving the system prompt, original user
+> request, recent turns, user constraints, files, pending work, approvals,
+> tests, and execution status. See `UPGRADE_PROGRESS.md` row 8 and
+> `tests/test_context_engineering.py`.
 
 ## 11. Recommended implementation order (per upgrades.md)
 

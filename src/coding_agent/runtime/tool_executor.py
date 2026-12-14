@@ -228,17 +228,34 @@ def _approval_context(
     return None, ""
 
 
+_READ_TOOLS = {
+    "read_file",
+    "read_file_lines",
+    "search_in_file",
+    "find_function_or_class",
+    "get_file_diff",
+}
+
+
 def _record_side_effect(
     session: AgentSession,
     call: ToolCall,
     raw: Any,
 ) -> None:
-    """Track files modified or deleted by successful tool calls."""
-    if not isinstance(raw, dict) or not raw.get("success"):
+    """Track files inspected/modified/deleted by successful tool calls."""
+    if not isinstance(raw, dict):
+        return
+    if "success" in raw:
+        if not raw.get("success"):
+            return
+    elif raw.get("error"):
         return
     path = str(call.arguments.get("path", "")).strip()
     if not path:
         return
+    if call.name in _READ_TOOLS:
+        if path not in session.inspected_files:
+            session.inspected_files.append(path)
     if call.name in _WRITE_TOOLS and not raw.get("already_present"):
         if path not in session.modified_files:
             session.modified_files.append(path)

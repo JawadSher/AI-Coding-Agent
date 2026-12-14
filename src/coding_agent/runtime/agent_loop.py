@@ -15,7 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..config import AGENT_LOOP_MAX_STEPS
+from ..config import AGENT_LOOP_MAX_STEPS, CONTEXT_TOKEN_BUDGET
+from ..context.compaction import compact_messages, estimate_message_tokens
 from ..events import emit_event
 from ..permissions import PermissionPolicy
 from ..tools.registry import ToolRegistry
@@ -62,8 +63,11 @@ class AgentLoopResult:
     tool_calls: int = 0
     modified_files: list[str] = field(default_factory=list)
     deleted_paths: list[str] = field(default_factory=list)
+    inspected_files: list[str] = field(default_factory=list)
     denials: list[str] = field(default_factory=list)
     session_allowlist: list[str] = field(default_factory=list)
+    context_compactions: int = 0
+    context_tokens: int = 0
 
 
 def _summarize_error(exc: Exception) -> str:
@@ -81,6 +85,7 @@ def _build_user_message(
     root_cause: str | None,
     target_file: str | None,
     project_instructions: str,
+    project_summary: str = "",
 ) -> str:
     parts = [
         f"User request:\n{user_request}",
@@ -89,6 +94,8 @@ def _build_user_message(
         f"Root cause identified so far:\n{root_cause or 'Not identified.'}",
         f"Known target file:\n{target_file or 'Not identified.'}",
     ]
+    if project_summary:
+        parts.append(f"Project discovery:\n{project_summary}")
     if project_instructions:
         parts.append(f"Project instructions:\n{project_instructions}")
     return "\n\n".join(parts)
@@ -127,7 +134,10 @@ def run_agent_loop(
     project_instructions: str = "",
     target_file: str | None = None,
     tool_catalog: str = "",
+    project_summary: str = "",
+    context_facts: dict[str, Any] | None = None,
     max_steps: int = AGENT_LOOP_MAX_STEPS,
+    max_context_tokens: int = CONTEXT_TOKEN_BUDGET,
     session: AgentSession | None = None,
     cancel_event: threading.Event | None = None,
 ) -> AgentLoopResult:
@@ -135,6 +145,14 @@ def run_agent_loop(
     project_dir_str = str(project_dir)
     if session is None:
         session = AgentSession(project_dir=project_dir_str, max_steps=max_steps)
+
+    def _result(**kwargs: Any) -> AgentLoopResult:
+        return AgentLoopResult(
+            inspected_files=list(session.inspected_files),
+            context_compactions=session.context_compactions,
+            context_tokens=session.context_tokens,
+            **kwargs,
+        )
 
     system_prompt = _SYSTEM_PROMPT
     if tool_catalog:
@@ -159,6 +177,7 @@ def run_agent_loop(
                 root_cause=root_cause,
                 target_file=target_file,
                 project_instructions=project_instructions,
+                project_summary=project_summary,
             ),
         },
     ]
@@ -169,7 +188,7 @@ def run_agent_loop(
 
     for step in range(1, session.max_steps + 1):
         if session.cancelled or (cancel_event is not None and cancel_event.is_set()):
-            return AgentLoopResult(
+            return _result(
                 steps=session.step,
                 completed=False,
                 status="cancelled",
@@ -182,11 +201,22 @@ def run_agent_loop(
             )
 
         session.step = step
+        compaction = compact_messages(
+            session.messages,
+            max_tokens=max_context_tokens,
+            protected_facts=context_facts,
+        )
+        if compaction.compacted:
+            session.messages = compaction.messages
+            session.context_compactions += 1
+            emit_event("context_compacted", step=step, **compaction.usage)
+        session.context_tokens = estimate_message_tokens(session.messages)
         emit_event(
             "llm_request",
             step=step,
             messages=len(session.messages),
             tools=len(tools),
+            estimated_tokens=session.context_tokens,
         )
         try:
             if _accepts_registry(llm):
@@ -200,7 +230,7 @@ def run_agent_loop(
         except Exception as exc:  # noqa: BLE001 - provider failures are recoverable
             error = _summarize_error(exc)
             emit_event("llm_error", step=step, error=error)
-            return AgentLoopResult(
+            return _result(
                 steps=step,
                 completed=False,
                 status="llm_error",
@@ -227,7 +257,7 @@ def run_agent_loop(
         )
 
         if not raw_calls:
-            return AgentLoopResult(
+            return _result(
                 findings=content.strip(),
                 steps=step,
                 completed=True,
@@ -245,7 +275,7 @@ def run_agent_loop(
             if isinstance(call, dict)
         ]
         if not parsed_calls:
-            return AgentLoopResult(
+            return _result(
                 findings=content.strip(),
                 steps=step,
                 completed=False,
@@ -336,9 +366,11 @@ def run_agent_loop(
                 }
             )
 
+        session.context_tokens = estimate_message_tokens(session.messages)
+
         if capped_calls and repeated_count == len(capped_calls) and not executable:
             emit_event("agent_loop_stopped", status="doom_loop", step=step)
-            return AgentLoopResult(
+            return _result(
                 findings=(
                     content.strip()
                     or (
@@ -359,7 +391,7 @@ def run_agent_loop(
 
         if step == session.max_steps:
             emit_event("agent_loop_stopped", status="max_steps", step=step)
-            return AgentLoopResult(
+            return _result(
                 findings=(content.strip() or last_content.strip()),
                 steps=step,
                 completed=False,
@@ -372,7 +404,7 @@ def run_agent_loop(
                 session_allowlist=sorted(policy.session_allowlist),
             )
 
-    return AgentLoopResult(
+    return _result(
         findings=last_content.strip(),
         steps=step,
         completed=False,

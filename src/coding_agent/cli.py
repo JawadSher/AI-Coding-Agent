@@ -41,6 +41,18 @@ def create_initial_state() -> dict[str, object]:
         "session_allowlist": [],
         "project_instructions": "",
         "mentioned_files": [],
+        "project_profile": {},
+        "project_languages": [],
+        "project_frameworks": [],
+        "package_managers": [],
+        "important_directories": [],
+        "test_commands": [],
+        "build_commands": [],
+        "git_status": "",
+        "retrieved_code": [],
+        "inspected_files": [],
+        "context_compactions": 0,
+        "context_tokens": 0,
     }
 
 

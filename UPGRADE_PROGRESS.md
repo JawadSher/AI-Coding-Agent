@@ -38,7 +38,7 @@
 | 5 | Phase 2 — Native LLM Tool Calling | done | `LLMClient.chat_with_tools` sends Groq/OpenAI-compatible function definitions with `tool_choice="auto"` and supports model configuration overrides (`model`, `temperature`, `max_tokens`). It parses tool calls into `{id, name, arguments(dict), raw_arguments, parse_error, validation_errors, valid, error_type}`, validates malformed JSON, unknown/unoffered tools, and arguments against offered/registered schemas, and returns a normalized `{content, tool_calls, finish_reason, has_tool_calls}` response without executing tools or checking permissions. `chat` and `structured_chat` are preserved. 123 tests passing. |
 | 6 | Phase 3 — Dynamic Agent Execution Loop | done | Dedicated `runtime/agent_loop.py`, `tool_executor.py`, `session.py` with the full lifecycle. Writes/commands go through permissions; denials are structured. Safeguards: max steps, max tool calls per turn, repeated-call/doom-loop detection, read-only timeout, cancellation hook, output-size limits, parallel read-only calls. Wired into the graph (`agent_loop` → `validate_changes` when changes were applied, else `propose_solution`). 90 tests passing. |
 | 7 | Phase 4 — Permission and Approval Engine | done | Replaced `permissions.py` with `permissions/` (`rules.py`, `engine.py`, `approval.py`, `__init__.py`) while preserving legacy imports. Central `PermissionEngine` returns structured `allow`/`ask`/`deny` decisions with rule/reason; hard security checks (project boundary, secret files, protected paths, dangerous commands) run first and cannot be overridden by mode, overrides, saved rules, session approvals, or LLM-supplied risk. Configurable `PermissionRules` (secret policy, protected dirs, command risk classes, safe validation commands, per-tool overrides, JSON `PermissionRuleStore`); env vars `CODING_AGENT_SECRET_FILE_POLICY` and `CODING_AGENT_PERMISSION_RULES_PATH`. One `ApprovalManager` prompt shows tool, description, operation, target, arguments/command, risk, reason, diff/deletion preview; supports yes/no/always + typed deletion confirmations. Runtime executes every tool call through the engine and returns structured denials; graph `request_approval` validates arguments and records receipts, `apply_changes` re-evaluates permissions and refuses missing receipts or denied ops. Added `tests/test_permission_engine.py` (17 tests). 140 tests passing. |
-| 8 | Phase 5 — Project Context Engineering | partial | `src/coding_agent/context.py` exists (AGENTS.md/CLAUDE.md/README instructions, `@mentions`, token-budget truncation). Gaps vs spec: no language/framework/package-manager detection, no Git status in context, no conversation-history management, no compaction/summarization of older interactions. |
+| 8 | Phase 5 — Project Context Engineering | done | Replaced `context.py` with `context/` (`project.py`, `instructions.py`, `retrieval.py`, `compaction.py`, `__init__.py`) preserving old imports. Project discovery detects root, languages, frameworks, package managers, config files, structure, important directories, test/build commands, and read-only Git status. Instructions support AGENTS/CLAUDE/.cursorrules/Copilot/README and are explicitly untrusted (never override security). Retrieval extracts request symbols/paths, returns small code sections + definitions/imports and follows local dependencies instead of reading every file. `@mentions` are bounded to the project and skip secret files. Compaction tracks token usage, bounds tool outputs, and summarizes older runtime turns while preserving system prompt, original request, recent turns, user constraints, inspected/changed files, pending operations, approvals, tests, and execution status. Graph stores a typed project profile, retrieved code, inspected files, context tokens, and compaction count; prompts include discovery/retrieval; final report/events log context size. Added `tests/test_context_engineering.py` (13 tests). 153 tests passing. |
 | 9 | Phase 6 — Agent Modes (Build/Plan/Explore/Review) | pending | Not implemented. Permission modes (ask/auto/readonly) exist but are not agent modes; no per-mode tool filtering. |
 | 10 | Phase 7 — File Operations & Change Safety + Git tools | partial | Path validation, backups (`.coding-agent.bak`), syntax validation, diffs exist in `tools/edit_ops.py`. Gaps vs spec: no `git_status`/`git_diff`/`git_log`/`git_restore` tools, no encoding/line-ending preservation guarantee, no session-scoped rollback (backup only). |
 | 11 | Phase 8 — Verification and Recovery lifecycle | partial | `validate_changes` node exists (syntax checks, tests, direct execution, retry limit). Gaps vs spec: no lint/format verification step, no diff inspection in verification, no structured recovery loop beyond retry-to-propose. |
@@ -231,3 +231,45 @@ foundations; close the listed gaps.
   `compileall` clean; changed files formatted with Black.
 - **Next step: Phase 5 — Project Context Engineering** (row 8; not started
   in this session).
+
+### 2026-12-14 — Step 7 (Phase 5) completed
+
+- Replaced flat `context.py` with a `context/` package, preserving the old
+  public imports (`build_context`, `estimate_tokens`,
+  `truncate_to_budget`, `load_project_instructions`, `extract_mentions`,
+  `resolve_mentions`, `INSTRUCTION_FILES`):
+  - `project.py` — project root/profile discovery: languages, frameworks,
+    package managers, config files, structure, important directories, likely
+    test/build commands, and read-only Git status. Added compact
+    `format_project_profile` output for prompts.
+  - `instructions.py` — finds/loads the most specific instruction file;
+    callers label it untrusted project content.
+  - `retrieval.py` — extracts symbols/paths from the request, searches source
+    files, returns small snippets with definitions/imports, and follows a
+    small number of local dependencies. Never dumps the whole project.
+  - `compaction.py` — token estimation, context usage, tool-output bounds,
+    older-interaction summarization, and budget-triggered message compaction.
+    Preserves system prompt, original user request, recent turns, user
+    constraints, inspected/changed files, pending operations, approvals,
+    test results, denials, and execution status.
+- Hardened `resolve_mentions`: mentions are resolved inside the approved
+  project boundary and secret files are skipped (no permission bypass).
+- Added typed context fields to `AgentState` (`project_profile`,
+  languages/frameworks/managers/directories/commands, `git_status`,
+  `retrieved_code`, `inspected_files`, `context_compactions`,
+  `context_tokens`); updated CLI initial state and `prepare_next_task`.
+- `inspect_project` now stores the discovery profile and retrieved sections;
+  the proposal prompt and dynamic loop include project discovery, and the
+  dynamic loop compacts messages near the context budget. `AgentSession` /
+  `AgentLoopResult` track inspected files and compaction stats; tool results
+  for reads are recorded as inspected files.
+- Final reports/events now include estimated context tokens and compaction
+  count.
+- Added `tests/test_context_engineering.py` (13 tests) covering discovery,
+  Git parsing, instruction trust labeling, bounded/secret-safe mentions,
+  symbol retrieval + local imports, compaction preservation, tool-output
+  bounds, runtime-loop compaction, and `inspect_project` integration.
+- Updated `README.md` and `docs/architecture-assessment.md`.
+- Tests: `uv run python -m unittest discover -s tests` → **153 passing**.
+  `compileall` clean; changed files formatted with Black.
+- **Next step: Phase 6 — Agent Modes** (row 9; not started in this session).

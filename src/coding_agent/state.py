@@ -119,3 +119,30 @@ class AgentState(BaseModel):
     mentioned_files: list[str] = Field(
         default_factory=list, description="Files resolved from @mentions"
     )
+
+    # Project discovery and context engineering (Phase 5)
+    project_profile: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Compact project discovery profile (languages, frameworks, commands, Git)",
+    )
+    project_languages: list[str] = Field(default_factory=list)
+    project_frameworks: list[str] = Field(default_factory=list)
+    package_managers: list[str] = Field(default_factory=list)
+    important_directories: list[str] = Field(default_factory=list)
+    test_commands: list[str] = Field(default_factory=list)
+    build_commands: list[str] = Field(default_factory=list)
+    git_status: str = Field(default="", description="Read-only Git status summary")
+    retrieved_code: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Relevant code sections retrieved for the current request",
+    )
+    inspected_files: list[str] = Field(
+        default_factory=list,
+        description="Files inspected by the runtime in this task",
+    )
+    context_compactions: int = Field(
+        default=0, description="Number of conversation compaction passes"
+    )
+    context_tokens: int = Field(
+        default=0, description="Estimated context tokens after the last LLM turn"
+    )

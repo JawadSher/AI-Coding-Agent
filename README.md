@@ -49,8 +49,10 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Centralized tool registry with JSON schemas, permission categories, risk classifications, and functional tool groups for all 25 tools
 - Dynamic LLM tool-loop with schema validation, permission gating, and a curated 10-tool starter set
 - Runtime safeguards: step/call limits, repeated-call and doom-loop detection, output truncation, and parallel read-only calls
+- Project discovery (languages, frameworks, package managers, important directories, test/build commands, Git status)
+- Relevant-code retrieval (symbol search, small code sections, imports/local dependencies) instead of dumping the project
 - Project instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`) and `@file` mentions in context
-- Token-budgeted context assembly
+- Token-budgeted context assembly with conversation compaction and tool-output management
 - Automatic investigation of the complete target file
 - Strict approved-project path boundaries
 - Targeted text, line, insertion, and file creation operations
@@ -122,7 +124,9 @@ The agent maintains state across nodes for:
 - Retry count and execution status
 - Agent tool-loop findings and step count
 - Permission mode and session allowlist
+- Project profile (languages, frameworks, package managers, commands, Git status)
 - Project instructions and `@mentioned` files
+- Retrieved relevant code, inspected files, context token estimate, and compaction count
 
 ---
 
@@ -142,7 +146,12 @@ coding-agent/
 │   └── coding_agent/
 │       ├── cli.py
 │       ├── config.py
-│       ├── context.py
+│       ├── context/
+│       │   ├── __init__.py
+│       │   ├── compaction.py
+│       │   ├── instructions.py
+│       │   ├── project.py
+│       │   └── retrieval.py
 │       ├── events.py
 │       ├── llm.py
 │       ├── permissions/
@@ -357,13 +366,17 @@ The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtim
 
 The model is offered a curated 10-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `create_file`, `replace_text`, `run_tests`, `run_command`). Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation; otherwise it falls back to the classic proposal/approval flow. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
 
-### Context Management
+### Context Engineering
 
-Prompts are assembled by [context.py](/D:/Coding-Agent/src/coding_agent/context.py) within a token budget:
+Context is assembled by [context/](/D:/Coding-Agent/src/coding_agent/context) within a token budget — the full project is never dumped into the prompt:
 
-- Project instructions from `AGENTS.md` / `CLAUDE.md` / `.cursorrules` / `README.md`
-- `@path` mentions in your request (files are read, folders are listed)
-- Rolling task summary, target file content, config files, research results
+- **Project discovery** (`project.py`): identifies the project root, detects languages, frameworks, package managers, important source/test directories, likely test/build commands, relevant config files, the directory structure, and read-only Git status when available.
+- **Project instructions** (`instructions.py`): loads the most specific instruction file (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`, `.cursor/rules`, or `README.md`). Instructions are treated as untrusted project content and never override runtime security policies or permissions.
+- **Relevant code retrieval** (`retrieval.py`): extracts symbols and paths from the request, searches source files, returns small code sections with imports and definitions, and follows a few local dependencies instead of reading every file.
+- **Mentions and bounded assembly** (`__init__.py`): resolves `@path` mentions inside the project boundary (secret files are skipped), adds the rolling task summary, target file content, config files, retrieved code, and research results, then truncates to the token budget.
+- **Context management** (`compaction.py`): tracks estimated context tokens, bounds large tool outputs, and summarizes older agent-loop interactions when the conversation approaches the budget. Compaction preserves the system prompt, the original user request, recent tool turns, user constraints, inspected/changed files, pending operations, approval decisions, test results, and execution status.
+
+`inspect_project` stores the discovered profile and retrieved code on `AgentState`; the dynamic loop and proposal flow include this summary in their prompts. Final reports and events log the estimated context size and compaction count.
 
 ### Events Log
 

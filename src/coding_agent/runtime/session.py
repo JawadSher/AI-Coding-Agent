@@ -40,7 +40,10 @@ class AgentSession:
     repeated_calls: Counter[str] = field(default_factory=Counter)
     modified_files: list[str] = field(default_factory=list)
     deleted_paths: list[str] = field(default_factory=list)
+    inspected_files: list[str] = field(default_factory=list)
     denials: list[str] = field(default_factory=list)
+    context_compactions: int = 0
+    context_tokens: int = 0
     cancelled: bool = False
 
     def add_message(self, message: dict[str, Any]) -> None:
