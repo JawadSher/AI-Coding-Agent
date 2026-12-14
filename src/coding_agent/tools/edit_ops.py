@@ -9,38 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from .formatting import format_document, validate_syntax
-
-
-def _resolve_path(path: str | Path, base: str | Path | None = None) -> Path:
-    p = Path(path)
-    if not p.is_absolute() and base is not None:
-        p = Path(base) / p
-    return p.resolve()
-
-
-def _is_within_base(file_path: Path, base: Path) -> bool:
-    """Return True if file_path is inside base (prevents path traversal)."""
-    try:
-        file_path.relative_to(base)
-        return True
-    except ValueError:
-        return False
-
-
-def _validate_target(file_path: Path, base: Path | None) -> str | None:
-    """Validate that the target file is within the allowed base directory."""
-    if base is None:
-        return (
-            "No base directory specified; cannot operate outside a project directory."
-        )
-    base_resolved = base if base.is_absolute() else Path.cwd() / base
-    base_resolved = base_resolved.resolve()
-    file_resolved = file_path.resolve()
-    if not _is_within_base(file_resolved, base_resolved):
-        return (
-            f"Access denied: {file_resolved} is outside the approved project directory."
-        )
-    return None
+from .path_utils import resolve_path as _resolve_path
+from .path_utils import validate_target as _validate_target
 
 
 def _backup_file(file_path: Path) -> str | None:

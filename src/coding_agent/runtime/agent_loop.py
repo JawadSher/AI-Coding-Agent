@@ -112,6 +112,7 @@ def run_agent_loop(
     root_cause: str | None = None,
     project_instructions: str = "",
     target_file: str | None = None,
+    tool_catalog: str = "",
     max_steps: int = AGENT_LOOP_MAX_STEPS,
     session: AgentSession | None = None,
     cancel_event: threading.Event | None = None,
@@ -122,6 +123,12 @@ def run_agent_loop(
         session = AgentSession(project_dir=project_dir_str, max_steps=max_steps)
 
     system_prompt = _SYSTEM_PROMPT
+    if tool_catalog:
+        system_prompt += (
+            "\nAvailable tools are grouped by category. Pick the category that "
+            "matches your intent before choosing a specific tool:\n"
+            f"{tool_catalog}\n"
+        )
     if project_instructions:
         system_prompt += (
             f"\nProject instructions file content:\n{project_instructions}\n"

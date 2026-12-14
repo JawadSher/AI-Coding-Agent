@@ -433,6 +433,7 @@ def agent_loop(state: AgentState) -> AgentState:
 
     project_dir = state.project_directory or str(Path.cwd())
     tools = REGISTRY.openai_tools(names=STARTER_TOOL_NAMES)
+    tool_catalog = REGISTRY.catalog_text(names=STARTER_TOOL_NAMES)
 
     try:
         llm = LLMClient()
@@ -458,6 +459,7 @@ def agent_loop(state: AgentState) -> AgentState:
         project_instructions=state.project_instructions,
         target_file=state.current_file
         or state.dependency_info.get("target_file"),
+        tool_catalog=tool_catalog,
         max_steps=AGENT_LOOP_MAX_STEPS,
     )
 
@@ -639,8 +641,10 @@ def request_approval(state: AgentState) -> AgentState:
         ).strip() or default_approval_stage(op)
         reason = str(operation.get("approval_reason", "")).strip()
         spec = REGISTRY.by_operation(op)
-        risk = spec.risk if spec else "write"
-        decision = policy.classify(spec.name if spec else op.lower(), risk, operation)
+        permission = spec.permission if spec else "write"
+        decision = policy.classify(
+            spec.name if spec else op.lower(), permission, operation
+        )
         emit_event(
             "permission_decision",
             operation=op,
@@ -985,7 +989,7 @@ def apply_changes(state: AgentState) -> AgentState:
                     str(operation.get("approval_stage", "")).strip() == "delete_project"
                 )
             emit_event("tool_call", tool=spec.name, operation=op, path=path_part)
-            result = REGISTRY.dispatch(spec.name, arguments, base=project_dir)
+            result = REGISTRY.execute(spec.name, arguments, base=project_dir)
             emit_event(
                 "tool_result",
                 tool=spec.name,

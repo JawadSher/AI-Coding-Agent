@@ -6,13 +6,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-
-def _resolve_path(path: str | Path, base: str | Path | None = None) -> Path:
-    """Resolve a path, optionally relative to a base directory, and return it."""
-    p = Path(path)
-    if not p.is_absolute() and base is not None:
-        p = Path(base) / p
-    return p.resolve()
+from .path_utils import resolve_path as _resolve_path
 
 
 def list_directory(path: str | Path, base: str | Path | None = None) -> dict[str, Any]:

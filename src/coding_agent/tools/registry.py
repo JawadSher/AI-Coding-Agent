@@ -1,24 +1,77 @@
-"""Tool registry: schemas, risk levels, and dispatch for every agent tool.
+"""Tool registry: schemas, categories, risk levels, and dispatch.
 
-The registry is the single source of truth describing what tools exist, what
+The registry is the single source of truth describing what tools exist, how
+they are grouped (so the LLM can choose a category before a tool), what
 arguments they take (JSON Schema, for native LLM tool-calling), how risky they
-are (for the permission policy), and how to invoke them. Adding a tool means
-registering one ``ToolSpec`` here — nodes, the agent loop, and the approval
-flow all consume the registry instead of hard-coding function names.
+are (for the permission policy), how to invoke them, and how their results are
+normalized. Adding a tool means registering one ``ToolSpec`` here — nodes, the
+agent loop, and the approval flow all consume the registry instead of
+hard-coding function names.
 """
 
 from __future__ import annotations
 
+import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from . import edit_ops, file_ops, formatting, project, terminal, web
 
-RISK_READ = "read"
-RISK_WRITE = "write"
-RISK_EXECUTE = "execute"
-RISK_DESTRUCTIVE = "destructive"
+# Permission categories control whether a call is a read, write, execute, or
+# destructive operation. The existing permission policy consumes these values.
+PERMISSION_READ = "read"
+PERMISSION_WRITE = "write"
+PERMISSION_EXECUTE = "execute"
+PERMISSION_DESTRUCTIVE = "destructive"
+PERMISSION_CATEGORIES = frozenset(
+    {PERMISSION_READ, PERMISSION_WRITE, PERMISSION_EXECUTE, PERMISSION_DESTRUCTIVE}
+)
+
+# Backwards-compatible names. Existing callers used "risk" for the operation
+# category; keep those aliases so older imports continue to work.
+RISK_READ = PERMISSION_READ
+RISK_WRITE = PERMISSION_WRITE
+RISK_EXECUTE = PERMISSION_EXECUTE
+RISK_DESTRUCTIVE = PERMISSION_DESTRUCTIVE
+RISK_CLASSIFICATIONS = PERMISSION_CATEGORIES
+
+# Functional categories. The LLM sees tools grouped by these categories (and
+# each OpenAI tool description carries a "[category]" prefix), which keeps the
+# tool list easier to scan and prevents one broad "read everything" surface.
+CATEGORY_PROJECT = "project"
+CATEGORY_FILES = "files"
+CATEGORY_SEARCH = "search"
+CATEGORY_EDITING = "editing"
+CATEGORY_VALIDATION = "validation"
+CATEGORY_EXECUTION = "execution"
+CATEGORY_WEB = "web"
+CATEGORY_DELETION = "deletion"
+CATEGORY_GENERAL = "general"
+
+TOOL_CATEGORIES: tuple[str, ...] = (
+    CATEGORY_PROJECT,
+    CATEGORY_FILES,
+    CATEGORY_SEARCH,
+    CATEGORY_EDITING,
+    CATEGORY_VALIDATION,
+    CATEGORY_EXECUTION,
+    CATEGORY_WEB,
+    CATEGORY_DELETION,
+)
+
+CATEGORY_DESCRIPTIONS: dict[str, str] = {
+    CATEGORY_PROJECT: "inspect project structure, directories, and file metadata",
+    CATEGORY_FILES: "read file contents and line ranges",
+    CATEGORY_SEARCH: "find text, symbols, functions, and classes",
+    CATEGORY_EDITING: "preview and apply targeted file changes",
+    CATEGORY_VALIDATION: "check language and validate syntax before/after edits",
+    CATEGORY_EXECUTION: "run tests and shell commands",
+    CATEGORY_WEB: "search the web for external documentation",
+    CATEGORY_DELETION: "preview and delete files, folders, or the project",
+    CATEGORY_GENERAL: "uncategorized tools",
+}
 
 # Curated starter set exposed to the dynamic LLM tool loop. The registry still
 # knows every tool; keeping the LLM-facing surface small makes tool selection
@@ -46,9 +99,33 @@ class ToolSpec:
     parameters: dict[str, Any]
     risk: str
     handler: Callable[..., dict[str, Any]]
+    category: str = CATEGORY_GENERAL
+    permission: str = ""
     approval_stage: str | None = None
     operation: str | None = None
     read_only: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("Tool name must be a non-empty string.")
+        if not isinstance(self.description, str) or not self.description.strip():
+            raise ValueError(f"Tool '{self.name}' must have a description.")
+        if not isinstance(self.parameters, dict):
+            raise ValueError(f"Tool '{self.name}' parameters must be a JSON schema.")
+        if not callable(self.handler):
+            raise ValueError(f"Tool '{self.name}' handler must be callable.")
+        if not isinstance(self.category, str) or not self.category.strip():
+            object.__setattr__(self, "category", CATEGORY_GENERAL)
+        if not self.permission:
+            # Preserve existing registry definitions that only set ``risk``.
+            object.__setattr__(self, "permission", self.risk)
+        if self.permission not in PERMISSION_CATEGORIES:
+            raise ValueError(
+                f"Tool '{self.name}' has invalid permission category "
+                f"'{self.permission}'."
+            )
+        if self.risk not in RISK_CLASSIFICATIONS:
+            raise ValueError(f"Tool '{self.name}' has invalid risk '{self.risk}'.")
 
 
 def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
@@ -119,6 +196,84 @@ def validate_tool_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> list[s
     return errors
 
 
+def normalize_tool_result(
+    name: str,
+    raw: Any,
+    *,
+    duration_ms: int | None = None,
+    truncated: bool = False,
+) -> dict[str, Any]:
+    """Wrap a raw tool return value in a consistent result envelope."""
+    if not isinstance(raw, dict):
+        return {
+            "success": True,
+            "tool": name,
+            "result": raw,
+            "error": None,
+            "duration_ms": duration_ms,
+            "truncated": truncated,
+        }
+
+    raw_error = raw.get("error")
+    if "success" in raw:
+        success = bool(raw.get("success"))
+    else:
+        success = raw_error is None
+    error = None
+    if raw_error:
+        error = raw_error if isinstance(raw_error, str) else str(raw_error)
+    return {
+        "success": success,
+        "tool": name,
+        "result": raw,
+        "error": error,
+        "duration_ms": duration_ms,
+        "truncated": truncated,
+    }
+
+
+def tool_error_result(
+    name: str,
+    error: str,
+    *,
+    duration_ms: int | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build a normalized error envelope for a failed tool call."""
+    envelope: dict[str, Any] = {
+        "success": False,
+        "tool": name,
+        "result": None,
+        "error": error,
+        "duration_ms": duration_ms,
+        "truncated": False,
+    }
+    envelope.update(extra)
+    return envelope
+
+
+def truncate_tool_result(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
+    """Limit the serialized size of a tool result while keeping valid JSON."""
+    if max_chars <= 0:
+        return envelope
+    serialized = json.dumps(envelope, default=str)
+    if len(serialized) <= max_chars:
+        return envelope
+    preview_budget = max(200, max_chars - 300)
+    return {
+        **envelope,
+        "result": {
+            "preview": serialized[:preview_budget],
+            "truncated": True,
+        },
+        "truncated": True,
+    }
+
+
+def _elapsed_ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)
+
+
 _PATH_PROP = {
     "type": "string",
     "description": "File or directory path (relative to the project or absolute)",
@@ -136,6 +291,8 @@ class ToolRegistry:
     _tools: dict[str, ToolSpec] = field(default_factory=dict)
 
     def register(self, spec: ToolSpec) -> None:
+        if spec.name in self._tools:
+            raise ValueError(f"Duplicate tool name: {spec.name}")
         self._tools[spec.name] = spec
 
     def get(self, name: str) -> ToolSpec | None:
@@ -146,6 +303,25 @@ class ToolRegistry:
 
     def names(self) -> list[str]:
         return list(self._tools.keys())
+
+    def categories(self) -> list[str]:
+        """Return the categories that currently contain at least one tool."""
+        registered = {spec.category for spec in self._tools.values()}
+        ordered = [category for category in TOOL_CATEGORIES if category in registered]
+        ordered.extend(
+            category
+            for category in sorted(registered)
+            if category not in TOOL_CATEGORIES
+        )
+        return ordered
+
+    def by_category(self, category: str) -> list[ToolSpec]:
+        """Return every tool in ``category``, preserving registration order."""
+        return [spec for spec in self._tools.values() if spec.category == category]
+
+    def grouped(self) -> dict[str, list[ToolSpec]]:
+        """Return tools grouped by category for prompts, docs, and filtering."""
+        return {category: self.by_category(category) for category in self.categories()}
 
     def by_operation(self, operation: str) -> ToolSpec | None:
         for spec in self._tools.values():
@@ -160,46 +336,83 @@ class ToolRegistry:
         """Return registered specs for ``names`` in the requested order."""
         return [self._tools[name] for name in names if name in self._tools]
 
+    def _filter_specs(
+        self,
+        *,
+        read_only_only: bool = False,
+        names: Iterable[str] | None = None,
+        categories: Iterable[str] | None = None,
+    ) -> list[ToolSpec]:
+        specs = self.select(names) if names is not None else self.all()
+        if read_only_only:
+            specs = [spec for spec in specs if spec.read_only]
+        if categories is not None:
+            allowed = set(categories)
+            specs = [spec for spec in specs if spec.category in allowed]
+        return specs
+
     def openai_tools(
         self,
         *,
         read_only_only: bool = False,
         names: Iterable[str] | None = None,
+        categories: Iterable[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Return tool definitions in OpenAI/Groq function-calling format.
 
         ``names`` restricts the result to a curated subset (e.g. the starter
-        tool set); ``read_only_only`` preserves the legacy read-only filter.
+        tool set), ``categories`` filters by functional category, and
+        ``read_only_only`` preserves the legacy read-only filter. Each
+        description is prefixed with its category so the model can choose a
+        category before a tool.
         """
-        if names is not None:
-            specs = self.select(names)
-        elif read_only_only:
-            specs = self.read_only_tools()
-        else:
-            specs = self.all()
+        specs = self._filter_specs(
+            read_only_only=read_only_only,
+            names=names,
+            categories=categories,
+        )
         return [
             {
                 "type": "function",
                 "function": {
                     "name": spec.name,
-                    "description": spec.description,
+                    "description": f"[{spec.category}] {spec.description}",
                     "parameters": spec.parameters,
                 },
             }
             for spec in specs
         ]
 
-    def dispatch(
+    def catalog_text(
         self,
-        name: str,
-        arguments: dict[str, Any],
         *,
-        base: str | Path | None = None,
-    ) -> dict[str, Any]:
-        """Invoke a tool by name with validated keyword arguments."""
-        spec = self.get(name)
-        if spec is None:
-            return {"success": False, "error": f"Unknown tool: {name}", "tool": name}
+        names: Iterable[str] | None = None,
+        categories: Iterable[str] | None = None,
+    ) -> str:
+        """Render a compact, category-grouped tool catalog for prompts."""
+        specs = self._filter_specs(names=names, categories=categories)
+        if not specs:
+            return ""
+        groups: dict[str, list[ToolSpec]] = {}
+        for spec in specs:
+            groups.setdefault(spec.category, []).append(spec)
+        lines: list[str] = []
+        for category, group in groups.items():
+            label = CATEGORY_DESCRIPTIONS.get(category, category)
+            lines.append(f"{category} ({label}):")
+            for spec in group:
+                lines.append(f"  - {spec.name}: {spec.description}")
+        return "\n".join(lines)
+
+    def _prepare_arguments(
+        self,
+        spec: ToolSpec,
+        arguments: Any,
+        base: str | Path | None,
+    ) -> tuple[dict[str, Any] | None, list[str]]:
+        """Normalize base injection and return (kwargs, validation errors)."""
+        if not isinstance(arguments, dict):
+            return None, ["Tool arguments must be a JSON object."]
         kwargs = dict(arguments)
         if "base" in spec.parameters.get("properties", {}):
             if base is not None and not kwargs.get("base"):
@@ -207,6 +420,38 @@ class ToolRegistry:
             elif isinstance(kwargs.get("base"), Path):
                 kwargs["base"] = str(kwargs["base"])
         errors = validate_tool_arguments(spec, kwargs)
+        return (None, errors) if errors else (kwargs, [])
+
+    def _invoke(self, spec: ToolSpec, kwargs: dict[str, Any]) -> Any:
+        """Run a handler, converting failures into error dictionaries."""
+        try:
+            return spec.handler(**kwargs)
+        except TypeError as exc:
+            return {
+                "success": False,
+                "error": f"Invalid arguments for {spec.name}: {exc}",
+                "tool": spec.name,
+            }
+        except Exception as exc:  # noqa: BLE001 - tool failures stay contained
+            return {"success": False, "error": str(exc), "tool": spec.name}
+
+    def dispatch(
+        self,
+        name: str,
+        arguments: Any,
+        *,
+        base: str | Path | None = None,
+    ) -> Any:
+        """Invoke a tool by name and return its raw handler result.
+
+        This is the legacy low-level entry point used by the graph's approved
+        operations. New code should prefer :meth:`execute`, which always
+        returns the normalized result envelope.
+        """
+        spec = self.get(name)
+        if spec is None:
+            return {"success": False, "error": f"Unknown tool: {name}", "tool": name}
+        kwargs, errors = self._prepare_arguments(spec, arguments, base)
         if errors:
             return {
                 "success": False,
@@ -214,16 +459,50 @@ class ToolRegistry:
                 "invalid_arguments": errors,
                 "tool": name,
             }
-        try:
-            return spec.handler(**kwargs)
-        except TypeError as exc:
-            return {
-                "success": False,
-                "error": f"Invalid arguments for {name}: {exc}",
-                "tool": name,
-            }
-        except Exception as exc:  # noqa: BLE001
-            return {"success": False, "error": str(exc), "tool": name}
+        assert kwargs is not None
+        return self._invoke(spec, kwargs)
+
+    def execute(
+        self,
+        name: str,
+        arguments: Any,
+        *,
+        base: str | Path | None = None,
+        max_output_chars: int = 0,
+    ) -> dict[str, Any]:
+        """Validate, execute, and normalize one tool call.
+
+        Unknown tools, malformed arguments, invalid schemas, handler failures,
+        and unexpected exceptions all produce a consistent envelope instead of
+        raising into the agent loop.
+        """
+        started = time.perf_counter()
+        spec = self.get(name)
+        if spec is None:
+            return tool_error_result(
+                name,
+                f"Unknown tool: {name}",
+                duration_ms=_elapsed_ms(started),
+                error_type="unknown_tool",
+            )
+
+        kwargs, errors = self._prepare_arguments(spec, arguments, base)
+        if errors:
+            envelope = tool_error_result(
+                name,
+                f"Invalid arguments for {name}: " + "; ".join(errors),
+                duration_ms=_elapsed_ms(started),
+                invalid_arguments=errors,
+                error_type="invalid_arguments",
+            )
+        else:
+            assert kwargs is not None
+            raw = self._invoke(spec, kwargs)
+            envelope = normalize_tool_result(
+                name, raw, duration_ms=_elapsed_ms(started)
+            )
+
+        return truncate_tool_result(envelope, max_output_chars)
 
 
 def _build_registry() -> ToolRegistry:
@@ -238,6 +517,8 @@ def _build_registry() -> ToolRegistry:
             name="list_directory",
             description="List the immediate contents of a directory.",
             parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
+            category=CATEGORY_PROJECT,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=project.list_directory,
             read_only=True,
@@ -251,6 +532,8 @@ def _build_registry() -> ToolRegistry:
                 {"path": _PATH_PROP, "pattern": {"type": "string"}, "base": _BASE_PROP},
                 ["path", "pattern"],
             ),
+            category=CATEGORY_PROJECT,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=project.find_files,
             read_only=True,
@@ -268,6 +551,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["path"],
             ),
+            category=CATEGORY_PROJECT,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=project.get_project_structure,
             read_only=True,
@@ -278,6 +563,8 @@ def _build_registry() -> ToolRegistry:
             name="get_file_metadata",
             description="Return metadata (size, modified time, type) for a path.",
             parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
+            category=CATEGORY_PROJECT,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=project.get_file_metadata,
             read_only=True,
@@ -290,6 +577,8 @@ def _build_registry() -> ToolRegistry:
             name="read_file",
             description="Read the complete contents of a file.",
             parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
+            category=CATEGORY_FILES,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=file_ops.read_file,
             read_only=True,
@@ -308,6 +597,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["path", "start_line", "end_line"],
             ),
+            category=CATEGORY_FILES,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=file_ops.read_file_lines,
             read_only=True,
@@ -321,6 +612,8 @@ def _build_registry() -> ToolRegistry:
                 {"path": _PATH_PROP, "query": {"type": "string"}, "base": _BASE_PROP},
                 ["path", "query"],
             ),
+            category=CATEGORY_SEARCH,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=file_ops.search_in_file,
             read_only=True,
@@ -334,6 +627,8 @@ def _build_registry() -> ToolRegistry:
                 {"path": _PATH_PROP, "query": {"type": "string"}, "base": _BASE_PROP},
                 ["path", "query"],
             ),
+            category=CATEGORY_SEARCH,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=file_ops.search_project,
             read_only=True,
@@ -347,6 +642,8 @@ def _build_registry() -> ToolRegistry:
                 {"path": _PATH_PROP, "name": {"type": "string"}, "base": _BASE_PROP},
                 ["path", "name"],
             ),
+            category=CATEGORY_SEARCH,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=file_ops.find_function_or_class,
             read_only=True,
@@ -359,6 +656,8 @@ def _build_registry() -> ToolRegistry:
             name="detect_language",
             description="Detect a source language from a file extension or shebang.",
             parameters=_schema({"path": _PATH_PROP}, ["path"]),
+            category=CATEGORY_VALIDATION,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=lambda path: {
                 "language": formatting.detect_language(path),
@@ -375,6 +674,8 @@ def _build_registry() -> ToolRegistry:
                 {"path": _PATH_PROP, "content": {"type": "string"}},
                 ["path", "content"],
             ),
+            category=CATEGORY_VALIDATION,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=formatting.validate_syntax,
             read_only=True,
@@ -385,6 +686,8 @@ def _build_registry() -> ToolRegistry:
             name="check_python_syntax",
             description="Check Python syntax of a file by compiling it.",
             parameters=_schema({"path": _PATH_PROP}, ["path"]),
+            category=CATEGORY_VALIDATION,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=terminal.check_python_syntax,
             read_only=True,
@@ -395,6 +698,8 @@ def _build_registry() -> ToolRegistry:
             name="check_source_syntax",
             description="Check syntax for supported source languages.",
             parameters=_schema({"path": _PATH_PROP}, ["path"]),
+            category=CATEGORY_VALIDATION,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=terminal.check_source_syntax,
             read_only=True,
@@ -412,6 +717,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["path", "proposed_content"],
             ),
+            category=CATEGORY_EDITING,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=edit_ops.get_file_diff,
             read_only=True,
@@ -422,6 +729,8 @@ def _build_registry() -> ToolRegistry:
             name="preview_delete",
             description="Describe what a deletion would remove (counts, size, paths) without deleting.",
             parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
+            category=CATEGORY_DELETION,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=edit_ops.preview_delete,
             read_only=True,
@@ -440,6 +749,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["query"],
             ),
+            category=CATEGORY_WEB,
+            permission=PERMISSION_READ,
             risk=RISK_READ,
             handler=web.tavily_search,
             read_only=True,
@@ -458,6 +769,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["command"],
             ),
+            category=CATEGORY_EXECUTION,
+            permission=PERMISSION_EXECUTE,
             risk=RISK_EXECUTE,
             handler=terminal.run_command,
         )
@@ -467,6 +780,8 @@ def _build_registry() -> ToolRegistry:
             name="run_tests",
             description="Run the available test runner (pytest or unittest) in a directory.",
             parameters=_schema({"working_directory": {"type": "string"}}, []),
+            category=CATEGORY_EXECUTION,
+            permission=PERMISSION_EXECUTE,
             risk=RISK_EXECUTE,
             handler=terminal.run_tests,
         )
@@ -487,6 +802,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["path", "old_text", "new_text"],
             ),
+            category=CATEGORY_EDITING,
+            permission=PERMISSION_WRITE,
             risk=RISK_WRITE,
             handler=edit_ops.replace_text,
             approval_stage="edit_file",
@@ -507,6 +824,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["path", "start_line", "end_line", "new_content"],
             ),
+            category=CATEGORY_EDITING,
+            permission=PERMISSION_WRITE,
             risk=RISK_WRITE,
             handler=edit_ops.replace_lines,
             approval_stage="replace_content",
@@ -526,6 +845,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["path", "line_number", "content"],
             ),
+            category=CATEGORY_EDITING,
+            permission=PERMISSION_WRITE,
             risk=RISK_WRITE,
             handler=edit_ops.insert_lines,
             approval_stage="insert_content",
@@ -540,6 +861,8 @@ def _build_registry() -> ToolRegistry:
                 {"path": _PATH_PROP, "content": {"type": "string"}, "base": _BASE_PROP},
                 ["path", "content"],
             ),
+            category=CATEGORY_EDITING,
+            permission=PERMISSION_WRITE,
             risk=RISK_WRITE,
             handler=edit_ops.create_file,
             approval_stage="create_file",
@@ -551,6 +874,8 @@ def _build_registry() -> ToolRegistry:
             name="delete_file",
             description="Delete a single file after backing it up.",
             parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
+            category=CATEGORY_DELETION,
+            permission=PERMISSION_DESTRUCTIVE,
             risk=RISK_DESTRUCTIVE,
             handler=edit_ops.delete_file,
             approval_stage="delete_file",
@@ -569,6 +894,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["path"],
             ),
+            category=CATEGORY_DELETION,
+            permission=PERMISSION_DESTRUCTIVE,
             risk=RISK_DESTRUCTIVE,
             handler=edit_ops.delete_directory,
             approval_stage="delete_folder",
@@ -586,6 +913,8 @@ def _build_registry() -> ToolRegistry:
                 },
                 ["path"],
             ),
+            category=CATEGORY_DELETION,
+            permission=PERMISSION_DESTRUCTIVE,
             risk=RISK_DESTRUCTIVE,
             handler=edit_ops.delete_path,
             approval_stage="delete_folder",

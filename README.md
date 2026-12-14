@@ -46,7 +46,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Structured JSONL event log (`events.jsonl`) for tool calls, permission decisions, and approvals
 - One-time human approval per run
 - Centralized permission policy (`ask` / `auto` / `readonly` modes, dangerous-command denylist, session allowlist)
-- Tool registry with JSON schemas and risk levels for all 25 tools
+- Centralized tool registry with JSON schemas, permission categories, risk classifications, and functional tool groups for all 25 tools
 - Dynamic LLM tool-loop with schema validation, permission gating, and a curated 10-tool starter set
 - Runtime safeguards: step/call limits, repeated-call and doom-loop detection, output truncation, and parallel read-only calls
 - Project instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`) and `@file` mentions in context
@@ -317,12 +317,22 @@ Set the mode with `CODING_AGENT_PERMISSION_MODE` in `.env`. Dangerous shell comm
 
 ### Tool Registry and Dynamic Agent Runtime
 
-All 25 tools are registered in [registry.py](/D:/Coding-Agent/src/coding_agent/tools/registry.py) with a JSON schema, a risk level (`read` / `write` / `execute` / `destructive`), and an approval stage. The registry powers native LLM tool-calling, argument validation, permission classification, and dispatch — adding a tool is a one-line registration.
+All 25 tools are registered in [registry.py](/D:/Coding-Agent/src/coding_agent/tools/registry.py) with a unique name, description, JSON input schema, execution handler, permission category (`read` / `write` / `execute` / `destructive`), risk classification, functional category, and approval stage. The registry powers native LLM tool-calling, argument validation, permission classification, execution, and result normalization — adding a tool is a one-line registration.
+
+Tools are grouped into functional categories (`project`, `files`, `search`, `editing`, `validation`, `execution`, `web`, `deletion`). The LLM sees a category-prefixed tool description plus a category-grouped catalog, so it can choose the right category before selecting a tool. `openai_tools(names=..., categories=...)` keeps the exposed surface small and extensible.
+
+Every call made through `REGISTRY.execute()` returns one normalized envelope:
+
+```json
+{"success": true, "tool": "read_file", "result": {"content": "..."}, "error": null, "duration_ms": 3, "truncated": false}
+```
+
+Unknown tools, malformed arguments, schema violations, handler exceptions, and oversized outputs are all converted into this shape instead of crashing the agent. `dispatch()` remains available for legacy raw callers.
 
 The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtime):
 
 - `agent_loop.py` — the LLM ↔ tool conversation loop, bounded by max steps and max tool calls per turn.
-- `tool_executor.py` — validates each tool name/arguments, enforces the project path boundary, classifies the call with the permission engine, requests approval when needed, executes authorized tools, and normalizes every result into a consistent envelope.
+- `tool_executor.py` — validates each tool name/arguments, enforces the project path boundary, classifies the call with the permission engine, requests approval when needed, executes authorized tools through the registry, and forwards the normalized result to the model.
 - `session.py` — per-run conversation, counters, repeated-call detection, and change tracking.
 
 The model is offered a curated 10-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `create_file`, `replace_text`, `run_tests`, `run_command`). Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation; otherwise it falls back to the classic proposal/approval flow. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
@@ -464,6 +474,19 @@ uv run black src main.py tests
 ### Dynamic Loop Starter Set
 
 Exposed to the LLM in the dynamic runtime: `list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `create_file`, `replace_text`, `run_tests`, `run_command`.
+
+Tools are categorized so the model can choose a category before a specific tool:
+
+| Category | Tools |
+|---|---|
+| `project` | `list_directory`, `find_files`, `get_project_structure`, `get_file_metadata` |
+| `files` | `read_file`, `read_file_lines` |
+| `search` | `search_in_file`, `search_project`, `find_function_or_class` |
+| `editing` | `get_file_diff`, `replace_text`, `replace_lines`, `insert_lines`, `create_file` |
+| `validation` | `detect_language`, `validate_syntax`, `check_python_syntax`, `check_source_syntax` |
+| `execution` | `run_command`, `run_tests` |
+| `web` | `tavily_search` |
+| `deletion` | `preview_delete`, `delete_file`, `delete_directory`, `delete_path` |
 
 ### Project Exploration
 

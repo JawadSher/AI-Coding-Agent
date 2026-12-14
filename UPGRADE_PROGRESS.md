@@ -34,7 +34,7 @@
 | 1 | §1 Your Role | done | Role/context only; no code. |
 | 2 | §2 First: Understand the Existing Project | done | Assessment complete: `docs/architecture-assessment.md` (structure, graph/nodes, state flow, LLM client, all tool modules, approval, safeguards, retry/tests, 14 weaknesses W1–W14 mapped to phases). Baseline: 61 tests passing. |
 | 3 | §3 Main Objective (dynamic tool-calling vision) | done | Implemented `runtime/` (`agent_loop.py`, `tool_executor.py`, `session.py`): the LLM proposes calls; the runtime validates names/arguments, enforces the project boundary and allow/ask/deny permissions, shows approvals with arguments/diffs/previews, executes authorized tools, returns normalized results, and loops with safeguards. Wired into LangGraph `agent_loop` with the curated 10-tool starter set; loop-applied changes route to validation, otherwise the classic proposal flow is the fallback. 90 tests passing. |
-| 4 | Phase 1 — Centralized Tool Registry | partial | Registry still holds 25 tools. Added schema argument validation (`validate_tool_arguments`, enforced in `dispatch`), curated `STARTER_TOOL_NAMES` (10) with `openai_tools(names=...)`, and runtime result normalization. Remaining gaps: per-tool categories / category-based grouping (req. 10); envelope lives in the runtime rather than the registry itself. |
+| 4 | Phase 1 — Centralized Tool Registry | done | All 25 tools have unique names, descriptions, typed JSON schemas, handlers, permission categories, risk classifications, functional categories, and approval stages. Added duplicate/definition validation, schema argument validation, curated `STARTER_TOOL_NAMES` (10), category filtering (`openai_tools(categories=...)`), category-prefixed tool descriptions, and a category-grouped catalog for the LLM prompt. Normalized results now live in the registry (`normalize_tool_result`, `tool_error_result`, `truncate_tool_result`, `ToolRegistry.execute`) and contain unknown tools, malformed arguments, handler errors, and truncation. Shared path helpers remove the triplicated `_resolve_path` logic. 107 tests passing. |
 | 5 | Phase 2 — Native LLM Tool Calling | partial | `LLMClient.chat_with_tools` remains a thin provider wrapper. Malformed JSON, unknown tools, and schema-invalid arguments are now handled at the runtime boundary with structured results fed back to the model. Remaining gap: client-side schema validation/normalization if the spec requires it; validation is centralized in the runtime by design. |
 | 6 | Phase 3 — Dynamic Agent Execution Loop | done | Dedicated `runtime/agent_loop.py`, `tool_executor.py`, `session.py` with the full lifecycle. Writes/commands go through permissions; denials are structured. Safeguards: max steps, max tool calls per turn, repeated-call/doom-loop detection, read-only timeout, cancellation hook, output-size limits, parallel read-only calls. Wired into the graph (`agent_loop` → `validate_changes` when changes were applied, else `propose_solution`). 90 tests passing. |
 | 7 | Phase 4 — Permission and Approval Engine | partial | `src/coding_agent/permissions.py` exists (allow/ask/deny, ask/auto/readonly modes, dangerous-command denylist, typed DELETE confirmations, session allowlist field). Gaps vs spec: no structured denial result returned to the LLM, no `.env`/secret-file read denial, no protected-path rules, approval UI lacks full argument display, no saved-rules persistence. |
@@ -123,3 +123,41 @@ foundations; close the listed gaps.
 - **Next step: close remaining Phase 1 gaps** (tool categories /
   category-based grouping, registry-level result envelope), then Phase 2
   client-side validation if still required.
+
+### 2026-12-14 — Step 4 (Phase 1) completed
+
+- Completed the centralized tool registry against Phase 1 requirements 1–10:
+  - Every `ToolSpec` now carries a unique name, description, typed JSON
+    schema, handler, permission category, risk classification, functional
+    category, and optional approval stage/operation. Registration rejects
+    duplicate names; invalid definitions fail early.
+  - Added functional categories (`project`, `files`, `search`, `editing`,
+    `validation`, `execution`, `web`, `deletion`) with `by_category()`,
+    `grouped()`, `catalog_text()`, and category filtering through
+    `openai_tools(categories=...)`. OpenAI/Groq tool descriptions are
+    category-prefixed, and the dynamic-loop prompt includes a grouped catalog
+    so the model can choose a category before a tool.
+  - Preserved the curated 10-tool starter set and kept destructive tools out
+    of the LLM-facing starter surface.
+  - Moved result normalization into the registry:
+    `normalize_tool_result`, `tool_error_result`, `truncate_tool_result`, and
+    `ToolRegistry.execute`. `execute()` handles unknown tools, malformed
+    argument shapes, schema violations, handler exceptions, and oversized
+    outputs via one envelope (`success`, `tool`, `result`, `error`,
+    `duration_ms`, `truncated`). `dispatch()` remains the legacy raw entry
+    point for approved graph operations.
+  - The runtime now executes through `REGISTRY.execute`, and the graph's
+    `apply_changes` uses the same normalized interface.
+  - Added shared `tools/path_utils.py` (`resolve_path`, `is_within_base`,
+    `validate_target`) and removed the duplicated path helpers from
+    `file_ops`, `project`, and `edit_ops` (assessment W1).
+- Added registry tests for definitions/categories, category filtering,
+  catalog output, duplicate registration, malformed argument shapes,
+  normalized success/error envelopes, handler exceptions, truncation, and
+  result helpers. Added `tests/test_path_utils.py`.
+- Updated `README.md` with registry categories, the result envelope, and the
+  category table.
+- Tests: `uv run python -m unittest discover -s tests` → **107 passing**
+  (90 prior + 17 new). `compileall` clean.
+- **Next step: Phase 2 — Native LLM Tool Calling** (client-side
+  schema/normalization review and provider-format verification).

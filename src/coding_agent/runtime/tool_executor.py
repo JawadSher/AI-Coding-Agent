@@ -14,11 +14,22 @@ from ..config import TOOL_TIMEOUT_SECONDS
 from ..events import emit_event
 from ..permissions import ALLOW, ASK, DENY, PermissionPolicy
 from ..tools import edit_ops
-from ..tools.registry import ToolRegistry, ToolSpec, validate_tool_arguments
+from ..tools.registry import (
+    ToolRegistry,
+    ToolSpec,
+    normalize_tool_result,
+    tool_error_result,
+    truncate_tool_result,
+    validate_tool_arguments,
+)
 from .session import AgentSession
 
 _DELETE_TOOLS = {"delete_file", "delete_path", "delete_directory"}
 _WRITE_TOOLS = {"create_file", "replace_text", "replace_lines", "insert_lines"}
+
+# Kept as an internal alias so existing call sites stay readable; the canonical
+# result envelope helpers now live in the centralized tool registry.
+_error_envelope = tool_error_result
 
 
 @dataclass
@@ -70,78 +81,6 @@ def parse_tool_call(raw_call: dict[str, Any], index: int = 0) -> ToolCall:
     )
 
 
-def normalize_tool_result(
-    name: str,
-    raw: Any,
-    *,
-    duration_ms: int | None = None,
-) -> dict[str, Any]:
-    """Wrap a raw tool return value in a consistent result envelope."""
-    if not isinstance(raw, dict):
-        return {
-            "success": True,
-            "tool": name,
-            "result": raw,
-            "error": None,
-            "duration_ms": duration_ms,
-            "truncated": False,
-        }
-
-    raw_error = raw.get("error")
-    if "success" in raw:
-        success = bool(raw.get("success"))
-    else:
-        success = raw_error is None
-    error = None
-    if raw_error:
-        error = raw_error if isinstance(raw_error, str) else str(raw_error)
-    return {
-        "success": success,
-        "tool": name,
-        "result": raw,
-        "error": error,
-        "duration_ms": duration_ms,
-        "truncated": False,
-    }
-
-
-def _error_envelope(
-    name: str,
-    error: str,
-    *,
-    duration_ms: int | None = None,
-    **extra: Any,
-) -> dict[str, Any]:
-    envelope: dict[str, Any] = {
-        "success": False,
-        "tool": name,
-        "result": None,
-        "error": error,
-        "duration_ms": duration_ms,
-        "truncated": False,
-    }
-    envelope.update(extra)
-    return envelope
-
-
-def _truncate_envelope(envelope: dict[str, Any], max_chars: int) -> dict[str, Any]:
-    """Limit the serialized size of a tool result while keeping valid JSON."""
-    if max_chars <= 0:
-        return envelope
-    serialized = json.dumps(envelope, default=str)
-    if len(serialized) <= max_chars:
-        return envelope
-    preview_budget = max(200, max_chars - 300)
-    return {
-        **envelope,
-        "result": {
-            "preview": serialized[:preview_budget],
-            "truncated": True,
-        },
-        "truncated": True,
-    }
-
-
 def _effective_arguments(
     spec: ToolSpec, arguments: dict[str, Any], project_dir: str
 ) -> dict[str, Any]:
@@ -153,9 +92,7 @@ def _effective_arguments(
     return effective
 
 
-def _path_boundary_error(
-    arguments: dict[str, Any], project_dir: str
-) -> str | None:
+def _path_boundary_error(arguments: dict[str, Any], project_dir: str) -> str | None:
     """Reject path arguments that resolve outside the approved project."""
     try:
         root = Path(project_dir).resolve()
@@ -190,24 +127,31 @@ def _dispatch_with_timeout(
     project_dir: str,
     timeout: int,
 ) -> dict[str, Any]:
-    """Run one tool, applying a timeout to read-only calls.
+    """Run one tool and return its normalized registry envelope.
 
     Side-effecting tools are never abandoned mid-write: their handlers (and
     command tools) enforce their own timeouts. Read-only work can safely run in
     a worker thread that is abandoned on timeout.
     """
     if not spec.read_only or timeout <= 0:
-        return registry.dispatch(spec.name, arguments, base=project_dir)
+        return registry.execute(spec.name, arguments, base=project_dir)
 
     executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(registry.dispatch, spec.name, arguments, base=project_dir)
+    future = executor.submit(registry.execute, spec.name, arguments, base=project_dir)
     try:
         return future.result(timeout=timeout)
     except TimeoutError:
-        return {
-            "success": False,
-            "error": f"Tool '{spec.name}' timed out after {timeout} seconds.",
-        }
+        return _error_envelope(
+            spec.name,
+            f"Tool '{spec.name}' timed out after {timeout} seconds.",
+            error_type="timeout",
+        )
+    except Exception as exc:  # noqa: BLE001 - runtime stays alive
+        return _error_envelope(
+            spec.name,
+            f"Tool '{spec.name}' failed: {exc}",
+            error_type="execution_error",
+        )
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
 
@@ -341,7 +285,7 @@ def execute_tool_call(
             permission="deny",
         )
 
-    decision = policy.classify(spec.name, spec.risk, effective_arguments)
+    decision = policy.classify(spec.name, spec.permission, effective_arguments)
     emit_event(
         "permission_decision",
         tool=call.name,
@@ -422,7 +366,7 @@ def execute_tool_call(
 
     started = time.perf_counter()
     try:
-        raw = _dispatch_with_timeout(
+        envelope = _dispatch_with_timeout(
             registry, spec, effective_arguments, project_dir, timeout
         )
     except Exception as exc:  # noqa: BLE001 - tool failures never crash the loop
@@ -438,25 +382,26 @@ def execute_tool_call(
         )
         return _error_envelope(call.name, error, duration_ms=duration_ms)
 
-    duration_ms = int((time.perf_counter() - started) * 1000)
+    duration_ms = envelope.get("duration_ms")
+    if duration_ms is None:
+        duration_ms = int((time.perf_counter() - started) * 1000)
     emit_event(
         "tool_execution",
         tool=call.name,
         duration_ms=duration_ms,
         step=session.step,
     )
-    envelope = normalize_tool_result(call.name, raw, duration_ms=duration_ms)
     emit_event(
         "tool_result",
         tool=call.name,
-        success=envelope["success"],
+        success=bool(envelope.get("success")),
         error=(envelope.get("error") or "")[:500] or None,
         duration_ms=duration_ms,
         step=session.step,
     )
-    if envelope["success"]:
-        _record_side_effect(session, call, raw)
-    return _truncate_envelope(envelope, session.max_output_chars)
+    if envelope.get("success"):
+        _record_side_effect(session, call, envelope.get("result"))
+    return truncate_tool_result(envelope, session.max_output_chars)
 
 
 def _parallelizable(
@@ -475,7 +420,7 @@ def _parallelizable(
             return False
         if validate_tool_arguments(spec, call.arguments):
             return False
-        if policy.classify(spec.name, spec.risk, call.arguments) != ALLOW:
+        if policy.classify(spec.name, spec.permission, call.arguments) != ALLOW:
             return False
     return True
 
