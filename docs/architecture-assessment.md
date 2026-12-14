@@ -21,7 +21,11 @@ src/coding_agent/
   context.py                instructions + @mentions + budgeted assembly
   events.py                 JSONL event log (events.jsonl)
   llm.py                    Groq wrapper: chat / structured_chat / chat_with_tools
-  permissions.py            allow/ask/deny policy, modes, dangerous-command denylist
+  permissions/
+    __init__.py             backward-compatible public exports + PermissionPolicy
+    rules.py                configurable rules, path/command classifiers, saved-rule store
+    engine.py               PermissionEngine (decisions, hard checks, overrides)
+    approval.py             approval prompt (tool/arguments/target/diff/reason) + outcomes
   response_log.py           response.md prompt/response logging
   state.py                  AgentState (Pydantic)
   graph/
@@ -159,6 +163,17 @@ Gaps vs Phase 4 spec: denials are printed/skipped but **not** returned to the
 LLM as structured results (the loop is read-only, so this matters once writes
 enter the loop); no `.env`/secret-file read denial; no protected-path rules;
 approval prompt does not show full tool arguments for non-file tools.
+
+> **Phase 4 update:** all gaps above are implemented. The `permissions/`
+> package centralizes decisions (`allow`/`ask`/`deny`) in `PermissionEngine`
+> with configurable `PermissionRules` (secret-file policy, protected paths,
+> command risk classes, safe validation commands, per-tool overrides, saved
+> JSON rules) and one `ApprovalManager` prompt showing tool, description,
+> operation, target, arguments/command, risk, reason, and diff/deletion
+> preview. Runtime denials are structured envelopes returned to the LLM;
+> graph `apply_changes` re-evaluates permissions and requires runtime-issued
+> approval receipts for `ask` operations. See `UPGRADE_PROGRESS.md` row 7 and
+> `tests/test_permission_engine.py`.
 
 ## 8. File-operation safeguards (verified)
 

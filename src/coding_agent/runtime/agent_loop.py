@@ -63,6 +63,7 @@ class AgentLoopResult:
     modified_files: list[str] = field(default_factory=list)
     deleted_paths: list[str] = field(default_factory=list)
     denials: list[str] = field(default_factory=list)
+    session_allowlist: list[str] = field(default_factory=list)
 
 
 def _summarize_error(exc: Exception) -> str:
@@ -177,6 +178,7 @@ def run_agent_loop(
                 modified_files=list(session.modified_files),
                 deleted_paths=list(session.deleted_paths),
                 denials=list(session.denials),
+                session_allowlist=sorted(policy.session_allowlist),
             )
 
         session.step = step
@@ -207,6 +209,7 @@ def run_agent_loop(
                 modified_files=list(session.modified_files),
                 deleted_paths=list(session.deleted_paths),
                 denials=list(session.denials),
+                session_allowlist=sorted(policy.session_allowlist),
             )
 
         content = str(reply.get("content") or "")
@@ -233,6 +236,7 @@ def run_agent_loop(
                 modified_files=list(session.modified_files),
                 deleted_paths=list(session.deleted_paths),
                 denials=list(session.denials),
+                session_allowlist=sorted(policy.session_allowlist),
             )
 
         parsed_calls = [
@@ -251,6 +255,7 @@ def run_agent_loop(
                 modified_files=list(session.modified_files),
                 deleted_paths=list(session.deleted_paths),
                 denials=list(session.denials),
+                session_allowlist=sorted(policy.session_allowlist),
             )
 
         session.add_message(
@@ -349,6 +354,7 @@ def run_agent_loop(
                 modified_files=list(session.modified_files),
                 deleted_paths=list(session.deleted_paths),
                 denials=list(session.denials),
+                session_allowlist=sorted(policy.session_allowlist),
             )
 
         if step == session.max_steps:
@@ -363,6 +369,7 @@ def run_agent_loop(
                 modified_files=list(session.modified_files),
                 deleted_paths=list(session.deleted_paths),
                 denials=list(session.denials),
+                session_allowlist=sorted(policy.session_allowlist),
             )
 
     return AgentLoopResult(
@@ -375,4 +382,5 @@ def run_agent_loop(
         modified_files=list(session.modified_files),
         deleted_paths=list(session.deleted_paths),
         denials=list(session.denials),
+        session_allowlist=sorted(policy.session_allowlist),
     )

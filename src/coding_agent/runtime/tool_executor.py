@@ -11,7 +11,14 @@ from typing import Any
 
 from ..config import TOOL_TIMEOUT_SECONDS
 from ..events import emit_event
-from ..permissions import ALLOW, ASK, DENY, PermissionPolicy
+from ..permissions import (
+    ALLOW,
+    ASK,
+    DENY,
+    ApprovalRequest,
+    PermissionDecision,
+    PermissionPolicy,
+)
 from ..tool_calls import normalize_raw_arguments, parse_tool_arguments
 from ..tools import edit_ops
 from ..tools.registry import (
@@ -92,32 +99,45 @@ def _effective_arguments(
     return effective
 
 
-def _path_boundary_error(arguments: dict[str, Any], project_dir: str) -> str | None:
-    """Reject path arguments that resolve outside the approved project."""
-    try:
-        root = Path(project_dir).resolve()
-    except OSError as exc:
-        return f"Cannot resolve the project directory: {exc}"
+def _permission_error_type(rule: str) -> str:
+    return {
+        "project_boundary": "outside_project",
+        "secret_file": "secret_file",
+        "protected_path": "protected_path",
+        "dangerous_command": "dangerous_command",
+        "readonly_mode": "permission_denied",
+        "rule_override": "permission_denied",
+        "session_approval": "permission_denied",
+        "user_rejected": "user_rejected",
+    }.get(rule, "permission_denied")
 
-    for key in ("path", "working_directory", "base"):
-        raw = arguments.get(key)
-        if not isinstance(raw, str) or not raw.strip():
-            continue
-        candidate = Path(raw)
-        if not candidate.is_absolute():
-            candidate = root / candidate
-        try:
-            resolved = candidate.resolve()
-        except OSError as exc:
-            return f"Cannot resolve {key} '{raw}': {exc}"
-        try:
-            resolved.relative_to(root)
-        except ValueError:
-            return (
-                f"Access denied: {key} '{raw}' resolves to {resolved}, which is "
-                "outside the approved project directory."
-            )
-    return None
+
+def _permission_denial(
+    call: ToolCall,
+    decision: PermissionDecision,
+    *,
+    approved: bool | None = None,
+    stage: str | None = None,
+    error_type: str | None = None,
+) -> dict[str, Any]:
+    """Return a structured denial envelope the model can reason about."""
+    extra: dict[str, Any] = {
+        "denied": True,
+        "permission": decision.decision,
+        "decision": decision.decision,
+        "reason": decision.reason,
+        "rule": decision.rule,
+        "error_type": error_type or _permission_error_type(decision.rule),
+        "approval_required": decision.decision == ASK,
+        "risk": decision.risk,
+    }
+    if decision.target:
+        extra["target"] = decision.target
+    if approved is not None:
+        extra["approved"] = approved
+    if stage:
+        extra["stage"] = stage
+    return _error_envelope(call.name, decision.reason, **extra)
 
 
 def _dispatch_with_timeout(
@@ -289,58 +309,61 @@ def execute_tool_call(
             error_type="invalid_arguments",
         )
 
-    boundary_error = _path_boundary_error(effective_arguments, project_dir)
-    if boundary_error:
-        emit_event(
-            "permission_decision",
-            tool=call.name,
-            risk=spec.risk,
-            decision=DENY,
-            mode=policy.mode,
-            reason=boundary_error,
-            step=session.step,
-        )
-        session.denials.append(f"{call.name}: outside project boundary")
-        return _error_envelope(
-            call.name,
-            boundary_error,
-            denied=True,
-            permission="deny",
-        )
-
-    decision = policy.classify(spec.name, spec.permission, effective_arguments)
+    permission = policy.evaluate(
+        spec.name,
+        spec.permission,
+        effective_arguments,
+        project_dir=project_dir,
+        approval_stage=spec.approval_stage,
+        description=spec.description,
+    )
     emit_event(
         "permission_decision",
         tool=call.name,
         risk=spec.risk,
-        decision=decision,
+        decision=permission.decision,
+        rule=permission.rule,
+        reason=permission.reason,
         mode=policy.mode,
         step=session.step,
     )
 
-    if decision == DENY:
-        if call.name == "run_command":
-            reason = "Command is prohibited by the security policy."
+    if permission.decision == DENY:
+        if permission.rule == "project_boundary":
+            session.denials.append(f"{call.name}: outside project boundary")
+        elif permission.rule in {"readonly_mode", "rule_override"}:
+            session.denials.append(f"{call.name}: denied")
         else:
-            reason = (
-                f"Tool '{call.name}' ({spec.risk}) is denied by permission "
-                f"mode '{policy.mode}'."
-            )
-        session.denials.append(f"{call.name}: denied")
-        emit_event("tool_result", tool=call.name, success=False, denied=True)
-        return _error_envelope(
-            call.name,
-            reason,
+            session.denials.append(f"{call.name}: {permission.reason}")
+        emit_event(
+            "tool_result",
+            tool=call.name,
+            success=False,
             denied=True,
-            permission="deny",
+            rule=permission.rule,
+            step=session.step,
         )
+        return _permission_denial(call, permission)
 
-    if decision == ASK:
+    if permission.decision == ASK:
         preview, diff = _approval_context(spec, effective_arguments, project_dir)
         if preview and preview.get("_error"):
             error = str(preview.get("_error"))
             session.denials.append(f"{call.name}: {error}")
-            return _error_envelope(call.name, error, denied=True, permission="ask")
+            failed = PermissionDecision(
+                decision=DENY,
+                reason=error,
+                rule="approval_preview_failed",
+                tool=call.name,
+                risk=spec.risk,
+                target=str(effective_arguments.get("path", "")),
+            )
+            return _permission_denial(
+                call,
+                failed,
+                approved=False,
+                error_type="permission_denied",
+            )
         if spec.approval_stage in {
             "delete_file",
             "delete_folder",
@@ -356,35 +379,53 @@ def execute_tool_call(
             or effective_arguments.get("working_directory")
             or project_dir
         )
-        approved = policy.confirm_stage(
+        request = ApprovalRequest(
             stage=stage,
+            tool_name=call.name,
             operation=call.name,
-            path=path_label,
-            reason=(
-                f"Tool '{call.name}' has risk '{spec.risk}' and requires "
-                f"approval under permission mode '{policy.mode}'."
-            ),
+            description=spec.description,
+            target=path_label,
+            arguments=effective_arguments,
+            reason=permission.reason,
             preview=preview if preview and not preview.get("_error") else None,
             project_dir=project_dir,
-            description=spec.description,
-            arguments=effective_arguments,
             diff=diff,
+            risk=spec.risk,
+            decision=ASK,
         )
+        outcome = policy.confirm_approval(request)
         emit_event(
             "approval_result",
             tool=call.name,
             stage=stage,
-            approved=approved,
+            approved=outcome.approved,
+            scope=outcome.scope,
             step=session.step,
         )
-        if not approved:
+        if not outcome.approved:
+            rejection = PermissionDecision(
+                decision=DENY,
+                reason=f"User rejected tool call: {call.name}",
+                rule="user_rejected",
+                tool=call.name,
+                risk=spec.risk,
+                target=path_label,
+            )
             session.denials.append(f"{call.name}: rejected by user")
-            return _error_envelope(
-                call.name,
-                f"User rejected tool call: {call.name}",
+            emit_event(
+                "tool_result",
+                tool=call.name,
+                success=False,
                 denied=True,
-                permission="ask",
+                rule="user_rejected",
+                step=session.step,
+            )
+            return _permission_denial(
+                call,
+                rejection,
                 approved=False,
+                stage=stage,
+                error_type="user_rejected",
             )
 
     started = time.perf_counter()
@@ -431,6 +472,7 @@ def _parallelizable(
     calls: list[ToolCall],
     registry: ToolRegistry,
     policy: PermissionPolicy,
+    project_dir: str,
 ) -> bool:
     """Only independent, read-only, auto-allowed calls may run in parallel."""
     if len(calls) < 2:
@@ -443,7 +485,13 @@ def _parallelizable(
             return False
         if validate_tool_arguments(spec, call.arguments):
             return False
-        if policy.classify(spec.name, spec.permission, call.arguments) != ALLOW:
+        decision = policy.evaluate(
+            spec.name,
+            spec.permission,
+            call.arguments,
+            project_dir=project_dir,
+        )
+        if decision.decision != ALLOW:
             return False
     return True
 
@@ -460,7 +508,7 @@ def execute_tool_calls(
     """Execute a batch of calls, parallelizing only safe read-only calls."""
     if not calls:
         return []
-    if not _parallelizable(calls, registry, policy):
+    if not _parallelizable(calls, registry, policy, project_dir):
         return [
             execute_tool_call(
                 call,

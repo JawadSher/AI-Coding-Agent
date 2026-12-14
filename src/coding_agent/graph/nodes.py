@@ -7,16 +7,30 @@ import json
 from pathlib import Path
 from typing import Any
 
-from ..config import AGENT_LOOP_ENABLED, AGENT_LOOP_MAX_STEPS
+from ..config import (
+    AGENT_LOOP_ENABLED,
+    AGENT_LOOP_MAX_STEPS,
+    PERMISSION_RULES_PATH,
+)
 from ..context import build_context, load_project_instructions, resolve_mentions
 from ..events import emit_event, reset_events
 from ..llm import LLMClient
-from ..permissions import ASK, DENY, PermissionPolicy
+from ..permissions import (
+    ALLOW,
+    ASK,
+    DENY,
+    ApprovalRequest,
+    PermissionPolicy,
+)
 from ..response_log import reset_response_log
 from ..runtime.agent_loop import run_agent_loop
 from ..state import AgentState
 from ..tools import edit_ops, file_ops, project, terminal, web
-from ..tools.registry import REGISTRY, STARTER_TOOL_NAMES
+from ..tools.registry import (
+    REGISTRY,
+    STARTER_TOOL_NAMES,
+    validate_tool_arguments,
+)
 
 
 def append_task_summary(state: AgentState, summary: str) -> None:
@@ -36,7 +50,56 @@ def _policy(state: AgentState) -> PermissionPolicy:
     return PermissionPolicy(
         mode=state.permission_mode or "ask",
         session_allowlist=set(state.session_allowlist),
+        saved_rules_path=PERMISSION_RULES_PATH,
     )
+
+
+def _operation_arguments(operation: dict[str, Any]) -> dict[str, Any]:
+    """Return only the tool arguments from a planned operation."""
+    op = str(operation.get("operation", "")).strip().upper()
+    arguments = {
+        key: value
+        for key, value in operation.items()
+        if key not in {"operation", "approval_stage", "approval_reason"}
+    }
+    if op == "DELETE_PATH":
+        arguments["allow_project_root"] = (
+            str(operation.get("approval_stage", "")).strip() == "delete_project"
+        )
+    return arguments
+
+
+def _approval_receipt(
+    tool_name: str,
+    arguments: dict[str, Any],
+    decision: str,
+    scope: str,
+) -> dict[str, Any]:
+    """Record an approval/permission decision for later execution checks."""
+    return {
+        "tool": tool_name,
+        "arguments": dict(arguments),
+        "decision": decision,
+        "scope": scope,
+        "approved": True,
+    }
+
+
+def _has_approval_receipt(
+    state: AgentState,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> bool:
+    for receipt in state.approval_receipts:
+        if not isinstance(receipt, dict):
+            continue
+        if not receipt.get("approved"):
+            continue
+        if receipt.get("tool") != tool_name:
+            continue
+        if receipt.get("arguments") == arguments:
+            return True
+    return False
 
 
 def _operation_diff(operation: dict[str, Any], project_dir: str) -> str:
@@ -457,8 +520,7 @@ def agent_loop(state: AgentState) -> AgentState:
         task_summary=state.task_summary,
         root_cause=state.root_cause,
         project_instructions=state.project_instructions,
-        target_file=state.current_file
-        or state.dependency_info.get("target_file"),
+        target_file=state.current_file or state.dependency_info.get("target_file"),
         tool_catalog=tool_catalog,
         max_steps=AGENT_LOOP_MAX_STEPS,
     )
@@ -475,6 +537,9 @@ def agent_loop(state: AgentState) -> AgentState:
     for path in result.deleted_paths:
         if path not in state.deleted_paths:
             state.deleted_paths.append(path)
+    for tool_name in result.session_allowlist:
+        if tool_name not in state.session_allowlist:
+            state.session_allowlist.append(tool_name)
     if result.modified_files or result.deleted_paths:
         append_task_summary(
             state,
@@ -593,6 +658,7 @@ def request_approval(state: AgentState) -> AgentState:
     operations = generate_edit_operations(state)
     state.planned_operations = operations
     state.approved_operations = []
+    state.approval_receipts = []
 
     if state.proposed_changes:
         print("\nSOLUTION PROPOSAL:")
@@ -633,6 +699,7 @@ def request_approval(state: AgentState) -> AgentState:
     policy = _policy(state)
     project_dir = state.project_directory or str(Path.cwd())
     approved: list[dict[str, Any]] = []
+    receipts: list[dict[str, Any]] = []
     for index, operation in enumerate(operations, start=1):
         op = str(operation.get("operation", "")).strip().upper()
         path = str(operation.get("path", "")).strip()
@@ -641,22 +708,67 @@ def request_approval(state: AgentState) -> AgentState:
         ).strip() or default_approval_stage(op)
         reason = str(operation.get("approval_reason", "")).strip()
         spec = REGISTRY.by_operation(op)
-        permission = spec.permission if spec else "write"
-        decision = policy.classify(
-            spec.name if spec else op.lower(), permission, operation
+        if spec is None:
+            print(
+                f"\n[{index}] Stage: {stage} — DENIED: unsupported operation "
+                f"'{op}'. Skipping."
+            )
+            emit_event(
+                "permission_decision",
+                operation=op,
+                stage=stage,
+                decision=DENY,
+                rule="unsupported_operation",
+                path=path,
+            )
+            continue
+
+        arguments = _operation_arguments(operation)
+        validation_errors = validate_tool_arguments(spec, arguments)
+        if validation_errors:
+            print(
+                f"\n[{index}] Stage: {stage} — INVALID arguments for {op}: "
+                + "; ".join(validation_errors)
+            )
+            emit_event(
+                "tool_call_invalid",
+                operation=op,
+                stage=stage,
+                errors=validation_errors,
+                path=path,
+            )
+            append_task_summary(
+                state,
+                f"Invalid arguments for {op}; skipped without execution.",
+            )
+            continue
+        permission = policy.evaluate(
+            spec.name,
+            spec.permission,
+            arguments,
+            project_dir=project_dir,
+            operation=op,
+            approval_stage=stage,
+            description=spec.description,
         )
         emit_event(
             "permission_decision",
             operation=op,
             stage=stage,
-            decision=decision,
+            decision=permission.decision,
+            rule=permission.rule,
+            reason=permission.reason,
             path=path,
         )
 
-        if decision == DENY:
+        if permission.decision == DENY:
             print(
                 f"\n[{index}] Stage: {stage} — DENIED by permission policy "
-                f"(mode={policy.mode}). Skipping."
+                f"(mode={policy.mode}): {permission.reason} Skipping."
+            )
+            append_task_summary(
+                state,
+                f"Permission policy denied {op} for {path}: {permission.reason}",
             )
             continue
 
@@ -671,28 +783,63 @@ def request_approval(state: AgentState) -> AgentState:
             if preview.get("is_project_root"):
                 stage = "delete_project"
                 operation["approval_stage"] = stage
+                arguments = _operation_arguments(operation)
 
-        if decision == ASK:
+        if permission.decision == ASK:
             diff = _operation_diff(operation, project_dir)
-            if diff:
-                print(f"\n[{index}] Proposed diff:\n{diff}")
-            if policy.confirm_stage(
-                stage=stage,
+            outcome = policy.confirm_approval(
+                ApprovalRequest(
+                    stage=stage,
+                    tool_name=spec.name,
+                    operation=op,
+                    description=spec.description,
+                    target=path,
+                    arguments=arguments,
+                    reason=(
+                        f"{reason} {permission.reason}"
+                        if reason
+                        else f"{permission.reason} Approval is required under "
+                        f"permission mode '{policy.mode}'."
+                    ),
+                    preview=preview,
+                    project_dir=project_dir,
+                    diff=diff,
+                    risk=spec.risk,
+                    decision=ASK,
+                )
+            )
+            emit_event(
+                "approval_result",
                 operation=op,
+                stage=stage,
+                approved=outcome.approved,
+                scope=outcome.scope,
                 path=path,
-                reason=reason,
-                preview=preview,
-                project_dir=project_dir,
-            ):
+            )
+            if outcome.approved:
                 approved.append(operation)
+                receipts.append(
+                    _approval_receipt(spec.name, arguments, ASK, outcome.scope)
+                )
+                if (
+                    outcome.scope == "session"
+                    and spec.name not in state.session_allowlist
+                ):
+                    state.session_allowlist.append(spec.name)
                 emit_event("approval_granted", operation=op, stage=stage, path=path)
             else:
+                append_task_summary(state, f"Developer rejected {op} for {path}.")
                 emit_event("approval_denied", operation=op, stage=stage, path=path)
-        else:  # ALLOW (auto mode / session allowlist)
-            print(f"\n[{index}] Stage: {stage} — allowed by permission policy.")
+        elif permission.decision == ALLOW:
+            print(
+                f"\n[{index}] Stage: {stage} — allowed by permission policy "
+                f"({permission.rule})."
+            )
             approved.append(operation)
+            receipts.append(_approval_receipt(spec.name, arguments, ALLOW, "policy"))
 
     state.approved_operations = approved
+    state.approval_receipts = receipts
     if approved:
         state.approval_status = "approved"
         append_task_summary(
@@ -968,6 +1115,7 @@ def apply_changes(state: AgentState) -> AgentState:
         state.validation_status = "passed"
         return state
     print("\nApplying approved file operations...")
+    policy = _policy(state)
 
     operation_failed = False
     for operation in operations:
@@ -979,23 +1127,79 @@ def apply_changes(state: AgentState) -> AgentState:
         if spec is None:
             result = {"success": False, "error": f"Unsupported operation: {op}"}
         else:
-            arguments = {
-                key: value
-                for key, value in operation.items()
-                if key not in {"operation", "approval_stage", "approval_reason"}
-            }
-            if op == "DELETE_PATH":
-                arguments["allow_project_root"] = (
-                    str(operation.get("approval_stage", "")).strip() == "delete_project"
+            arguments = _operation_arguments(operation)
+            validation_errors = validate_tool_arguments(spec, arguments)
+            if validation_errors:
+                result = {
+                    "success": False,
+                    "tool": spec.name,
+                    "error": (
+                        f"Invalid arguments for {spec.name}: "
+                        + "; ".join(validation_errors)
+                    ),
+                    "invalid_arguments": validation_errors,
+                    "error_type": "invalid_arguments",
+                }
+            else:
+                permission = policy.evaluate(
+                    spec.name,
+                    spec.permission,
+                    arguments,
+                    project_dir=project_dir,
+                    operation=op,
+                    approval_stage=str(operation.get("approval_stage", "")).strip(),
+                    description=spec.description,
                 )
-            emit_event("tool_call", tool=spec.name, operation=op, path=path_part)
-            result = REGISTRY.execute(spec.name, arguments, base=project_dir)
+                emit_event(
+                    "permission_decision",
+                    tool=spec.name,
+                    operation=op,
+                    decision=permission.decision,
+                    rule=permission.rule,
+                    reason=permission.reason,
+                    path=path_part,
+                )
+
+                if permission.decision == DENY:
+                    result = {
+                        "success": False,
+                        "tool": spec.name,
+                        "error": permission.reason,
+                        "denied": True,
+                        "permission": DENY,
+                        "decision": DENY,
+                        "rule": permission.rule,
+                        "error_type": "permission_denied",
+                    }
+                elif permission.decision == ASK and not _has_approval_receipt(
+                    state, spec.name, arguments
+                ):
+                    result = {
+                        "success": False,
+                        "tool": spec.name,
+                        "error": (
+                            f"Approval receipt missing for {op} on {path_part}; "
+                            "refusing to execute an unapproved operation."
+                        ),
+                        "denied": True,
+                        "permission": ASK,
+                        "decision": DENY,
+                        "rule": "approval_receipt_missing",
+                        "error_type": "permission_denied",
+                    }
+                else:
+                    emit_event(
+                        "tool_call", tool=spec.name, operation=op, path=path_part
+                    )
+                    result = REGISTRY.execute(spec.name, arguments, base=project_dir)
             emit_event(
                 "tool_result",
                 tool=spec.name,
                 operation=op,
                 success=bool(result.get("success")),
                 error=result.get("error"),
+                denied=bool(result.get("denied")),
+                rule=result.get("rule"),
             )
 
         if result.get("success"):
@@ -1152,6 +1356,7 @@ def prepare_next_task(state: AgentState) -> AgentState:
     state.research_results = []
     state.proposed_changes = None
     state.approved_operations = []
+    state.approval_receipts = []
     state.planned_operations = []
     state.operation_status = "pending"
     state.modified_files = []

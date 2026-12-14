@@ -67,6 +67,10 @@ class AgentState(BaseModel):
         default_factory=list,
         description="Operations approved for the current proposed solution",
     )
+    approval_receipts: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Runtime-issued permission/approval receipts for operations",
+    )
     modified_files: list[str] = Field(
         default_factory=list, description="Files modified during this session"
     )

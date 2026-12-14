@@ -32,6 +32,20 @@ EVENTS_LOG_PATH: Path = PROJECT_ROOT / "events.jsonl"
 # except destructive/denied) | readonly (deny all side effects).
 PERMISSION_MODE: str = os.getenv("CODING_AGENT_PERMISSION_MODE", "ask").strip().lower()
 
+# Secret-file policy: deny (default) | ask | allow. This is a separate policy
+# from the permission mode so secret access must be authorized explicitly.
+PERMISSION_SECRET_POLICY: str = (
+    os.getenv("CODING_AGENT_SECRET_FILE_POLICY", "deny").strip().lower()
+)
+
+# Optional JSON file containing saved per-tool permission decisions, for
+# example {"tool_decisions": {"replace_text": "allow"}}. No file is written
+# unless the caller explicitly saves a rule.
+_permission_rules_env = os.getenv("CODING_AGENT_PERMISSION_RULES_PATH", "").strip()
+PERMISSION_RULES_PATH: Path | None = (
+    Path(_permission_rules_env).expanduser() if _permission_rules_env else None
+)
+
 # Enable the bounded agent tool-loop node (LLM-driven read-only tool use).
 AGENT_LOOP_ENABLED: bool = os.getenv(
     "CODING_AGENT_AGENT_LOOP", "1"

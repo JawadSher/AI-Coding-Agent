@@ -27,6 +27,7 @@ def create_initial_state() -> dict[str, object]:
         "planned_operations": [],
         "operation_status": "pending",
         "approved_operations": [],
+        "approval_receipts": [],
         "modified_files": [],
         "deleted_paths": [],
         "test_results": None,

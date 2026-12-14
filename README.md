@@ -45,7 +45,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Complete prompt and response log in `response.md`
 - Structured JSONL event log (`events.jsonl`) for tool calls, permission decisions, and approvals
 - One-time human approval per run
-- Centralized permission policy (`ask` / `auto` / `readonly` modes, dangerous-command denylist, session allowlist)
+- Centralized permission and approval engine (`permissions/`: `allow` / `ask` / `deny` decisions, `ask` / `auto` / `readonly` modes, configurable rules, secret-file and protected-path denials, saved rules, session approvals)
 - Centralized tool registry with JSON schemas, permission categories, risk classifications, and functional tool groups for all 25 tools
 - Dynamic LLM tool-loop with schema validation, permission gating, and a curated 10-tool starter set
 - Runtime safeguards: step/call limits, repeated-call and doom-loop detection, output truncation, and parallel read-only calls
@@ -145,7 +145,11 @@ coding-agent/
 │       ├── context.py
 │       ├── events.py
 │       ├── llm.py
-│       ├── permissions.py
+│       ├── permissions/
+│       │   ├── __init__.py
+│       │   ├── approval.py
+│       │   ├── engine.py
+│       │   └── rules.py
 │       ├── state.py
 │       ├── response_log.py
 │       ├── runtime/
@@ -303,17 +307,31 @@ Supported approval stages include:
 
 Each stage has to be approved before its operation is applied. Rejecting all stages produces no file modifications; rejecting one stage leaves the other approved stages unaffected. Edit stages show a unified diff preview before the prompt.
 
-### Permission Modes
+### Permission and Approval Engine
 
-Every side-effecting stage is classified by a central permission policy ([permissions.py](/D:/Coding-Agent/src/coding_agent/permissions.py)) instead of ad-hoc prompts:
+Every tool execution passes through the centralized engine in [permissions/](/D:/Coding-Agent/src/coding_agent/permissions) — whether the call came from the LLM tool-loop or from a graph operation plan. The LLM chooses the tool; the runtime decides whether it may run.
+
+- `rules.py` — configurable rules: secret-file patterns, protected project/system paths, dangerous/install/potentially-destructive command patterns, safe validation commands, per-tool overrides, and JSON-backed saved rules. Defaults are examples, not hard-coded universal law.
+- `engine.py` — `PermissionEngine` returns an `allow` / `ask` / `deny` decision with the triggering rule and a reason. `PermissionPolicy` preserves the legacy facade used by the graph and runtime (`evaluate`, `classify`, `confirm_stage`, `grant_session`, `remember_rule`).
+- `approval.py` — one approval prompt showing the stage, tool name, description, operation, target file/resource, arguments or command, risk, permission decision, reason approval is needed, and a diff/deletion preview where applicable.
+
+| Decision | Typical scope |
+|---|---|
+| `allow` | Project reads, directory listing, code search, Git status, and approved safe validation commands |
+| `ask` | File create/modify/delete, dependency installs, destructive or potentially destructive commands, and external resources where policy requires approval |
+| `deny` | Paths outside the project boundary, secret files unless separately authorized, protected system/project paths, and policy-prohibited commands |
+
+Hard security checks run before modes, overrides, saved rules, and session approvals, so nothing can silently allow a boundary escape, protected path, secret file, or forbidden command. LLM-supplied risk or permission metadata is ignored; the registry's declaration is authoritative.
 
 | Mode | Behavior |
 |---|---|
 | `ask` (default) | Prompt for every side-effecting stage |
-| `auto` | Allow edits/creates/commands automatically; deletions still require confirmation |
-| `readonly` | Deny all side effects; read-only tools always allowed |
+| `auto` | Allow edits/creates; deletions, installs, and destructive commands still require approval |
+| `readonly` | Deny all side effects; read-only tools are allowed after hard checks |
 
-Set the mode with `CODING_AGENT_PERMISSION_MODE` in `.env`. Dangerous shell commands (`rm -rf`, `curl | bash`, `shutdown`, fork bombs, etc.) are denied in every mode. Deletions always require typed confirmation regardless of mode (see below). Tools the user has allowed once can be added to the session allowlist so they are not prompted again.
+Set the mode with `CODING_AGENT_PERMISSION_MODE` in `.env`. Secret access is controlled separately: `CODING_AGENT_SECRET_FILE_POLICY` accepts `deny` (default), `ask`, or `allow`, so `.env` access must be authorized explicitly and never follows the general permission mode. `.env.example`-style templates are not treated as secret files. Optional saved per-tool decisions can be loaded with `CODING_AGENT_PERMISSION_RULES_PATH` (a JSON file such as `{"tool_decisions": {"replace_text": "allow"}}`).
+
+Approvals support approve once (`yes`) or reject once (`no`); answering `always` grants a session-scoped approval for that tool without disabling hard security checks. Deletions keep their typed confirmation scaled to the blast radius. The graph re-evaluates permissions at apply time and requires a runtime-issued approval receipt for every `ask` operation, so an approved plan whose arguments change cannot execute unreviewed.
 
 ### Tool Registry and Dynamic Agent Runtime
 

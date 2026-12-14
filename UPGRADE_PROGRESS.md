@@ -37,7 +37,7 @@
 | 4 | Phase 1 — Centralized Tool Registry | done | All 25 tools have unique names, descriptions, typed JSON schemas, handlers, permission categories, risk classifications, functional categories, and approval stages. Added duplicate/definition validation, schema argument validation, curated `STARTER_TOOL_NAMES` (10), category filtering (`openai_tools(categories=...)`), category-prefixed tool descriptions, and a category-grouped catalog for the LLM prompt. Normalized results now live in the registry (`normalize_tool_result`, `tool_error_result`, `truncate_tool_result`, `ToolRegistry.execute`) and contain unknown tools, malformed arguments, handler errors, and truncation. Shared path helpers remove the triplicated `_resolve_path` logic. 107 tests passing. |
 | 5 | Phase 2 — Native LLM Tool Calling | done | `LLMClient.chat_with_tools` sends Groq/OpenAI-compatible function definitions with `tool_choice="auto"` and supports model configuration overrides (`model`, `temperature`, `max_tokens`). It parses tool calls into `{id, name, arguments(dict), raw_arguments, parse_error, validation_errors, valid, error_type}`, validates malformed JSON, unknown/unoffered tools, and arguments against offered/registered schemas, and returns a normalized `{content, tool_calls, finish_reason, has_tool_calls}` response without executing tools or checking permissions. `chat` and `structured_chat` are preserved. 123 tests passing. |
 | 6 | Phase 3 — Dynamic Agent Execution Loop | done | Dedicated `runtime/agent_loop.py`, `tool_executor.py`, `session.py` with the full lifecycle. Writes/commands go through permissions; denials are structured. Safeguards: max steps, max tool calls per turn, repeated-call/doom-loop detection, read-only timeout, cancellation hook, output-size limits, parallel read-only calls. Wired into the graph (`agent_loop` → `validate_changes` when changes were applied, else `propose_solution`). 90 tests passing. |
-| 7 | Phase 4 — Permission and Approval Engine | partial | `src/coding_agent/permissions.py` exists (allow/ask/deny, ask/auto/readonly modes, dangerous-command denylist, typed DELETE confirmations, session allowlist field). Gaps vs spec: no structured denial result returned to the LLM, no `.env`/secret-file read denial, no protected-path rules, approval UI lacks full argument display, no saved-rules persistence. |
+| 7 | Phase 4 — Permission and Approval Engine | done | Replaced `permissions.py` with `permissions/` (`rules.py`, `engine.py`, `approval.py`, `__init__.py`) while preserving legacy imports. Central `PermissionEngine` returns structured `allow`/`ask`/`deny` decisions with rule/reason; hard security checks (project boundary, secret files, protected paths, dangerous commands) run first and cannot be overridden by mode, overrides, saved rules, session approvals, or LLM-supplied risk. Configurable `PermissionRules` (secret policy, protected dirs, command risk classes, safe validation commands, per-tool overrides, JSON `PermissionRuleStore`); env vars `CODING_AGENT_SECRET_FILE_POLICY` and `CODING_AGENT_PERMISSION_RULES_PATH`. One `ApprovalManager` prompt shows tool, description, operation, target, arguments/command, risk, reason, diff/deletion preview; supports yes/no/always + typed deletion confirmations. Runtime executes every tool call through the engine and returns structured denials; graph `request_approval` validates arguments and records receipts, `apply_changes` re-evaluates permissions and refuses missing receipts or denied ops. Added `tests/test_permission_engine.py` (17 tests). 140 tests passing. |
 | 8 | Phase 5 — Project Context Engineering | partial | `src/coding_agent/context.py` exists (AGENTS.md/CLAUDE.md/README instructions, `@mentions`, token-budget truncation). Gaps vs spec: no language/framework/package-manager detection, no Git status in context, no conversation-history management, no compaction/summarization of older interactions. |
 | 9 | Phase 6 — Agent Modes (Build/Plan/Explore/Review) | pending | Not implemented. Permission modes (ask/auto/readonly) exist but are not agent modes; no per-mode tool filtering. |
 | 10 | Phase 7 — File Operations & Change Safety + Git tools | partial | Path validation, backups (`.coding-agent.bak`), syntax validation, diffs exist in `tools/edit_ops.py`. Gaps vs spec: no `git_status`/`git_diff`/`git_log`/`git_restore` tools, no encoding/line-ending preservation guarantee, no session-scoped rollback (backup only). |
@@ -196,3 +196,38 @@ foundations; close the listed gaps.
   `docs/architecture-assessment.md`.
 - **Next step: close Phase 4 gaps** (structured denials, secret-file/
   protected-path rules, fuller approval display; see row 7).
+
+### 2026-12-14 — Step 6 (Phase 4) completed
+
+- Implemented the centralized permission and approval engine as a package
+  replacing flat `permissions.py`, keeping legacy imports
+  (`ALLOW`/`ASK`/`DENY`, `PermissionPolicy`, `is_dangerous_command`):
+  - `permissions/rules.py` — configurable `PermissionRules` (secret-file
+    patterns/policy, protected project/system dirs, dangerous/install/
+    potentially-destructive command patterns, safe validation commands,
+    per-tool overrides), secret/protected-path helpers, command classifiers,
+    and JSON-backed `PermissionRuleStore`.
+  - `permissions/engine.py` — `PermissionEngine`/`PermissionRequest`/
+    `PermissionDecision` with hard security checks before modes/overrides/
+    saved rules/session allowlists, readonly mode, safe validation allow,
+    auto/ask behavior. LLM-supplied risk cannot override the registry.
+  - `permissions/approval.py` — `ApprovalManager` prompt showing stage, tool,
+    description, operation, target, risk, decision, arguments/command,
+    reason, and diff/deletion preview; outcomes for once/session/rejected
+    and typed deletion confirmations.
+- Routed every runtime tool call through the engine with structured denial
+  envelopes (`denied`, `permission`, `decision`, `reason`, `rule`,
+  `error_type`, `approval_required`, `risk`, ...). Added config env vars
+  `CODING_AGENT_SECRET_FILE_POLICY` / `CODING_AGENT_PERMISSION_RULES_PATH`.
+- Hardened the graph: argument validation plus permission evaluation in
+  `request_approval`, runtime-issued `approval_receipts` in `AgentState`,
+  and `apply_changes` re-checks permissions and refuses missing receipts or
+  denied operations. Runtime session approvals propagate to state.
+- Added `tests/test_permission_engine.py` (17 tests) covering secret/protected
+  paths, boundary/override resistance, configurable/saved rules, approval
+  display, structured runtime/LLM denials, and graph receipt gating.
+- Updated `README.md`, `.env.example`, and `docs/architecture-assessment.md`.
+- Tests: `uv run python -m unittest discover -s tests` → **140 passing**.
+  `compileall` clean; changed files formatted with Black.
+- **Next step: Phase 5 — Project Context Engineering** (row 8; not started
+  in this session).
