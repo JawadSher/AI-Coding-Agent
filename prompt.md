@@ -182,6 +182,7 @@ Instead, create separate file-editing tools that can:
 - Append content when appropriate.
 - Create a new file.
 - Delete a file only after explicit approval.
+- Delete a folder or the whole project only after explicit approval with a deletion preview and typed confirmation (`DELETE` for folders, `DELETE <project-name>` for the project root), keeping a `<name>.coding-agent.bak` backup before removal.
 
 Prefer targeted modifications that preserve the rest of the original file.
 
@@ -245,7 +246,12 @@ Build individual Python functions for the following operations.
 - `insert_lines(path, line_number, content)`
 - `create_file(path, content)`
 - `delete_file(path)`
+- `delete_directory(path, recursive=True)`
+- `delete_path(path, allow_project_root=False)`
+- `preview_delete(path)`
 - `get_file_diff(path, proposed_content)`
+
+All tools are registered centrally in `tools/registry.py` with JSON schemas and risk levels (`read` / `write` / `execute` / `destructive`). Side-effecting tools are gated by the permission policy in `permissions.py` (`ask` / `auto` / `readonly` modes, dangerous-command denylist). The LLM may also explore read-only tools itself via the bounded agent tool-loop before proposing changes.
 
 ### Terminal and Testing
 - `run_command(command, working_directory)`
@@ -333,7 +339,9 @@ Implement the following rules:
 
 - Never modify files without explicit developer approval.
 - Never execute destructive commands without explicit approval.
-- Never delete files automatically.
+- Never delete files automatically. Deletion (file, folder, or whole project) requires explicit approval: a preview of what will be removed, typed `DELETE` confirmation for folders, `DELETE <project-name>` for the project root, and a backup kept before removal.
+- Respect the permission mode (`ask` / `auto` / `readonly`): in `readonly` mode no side effects are permitted at all; dangerous shell commands are denied in every mode.
+- Load project instructions (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `README.md`) and `@mentioned` files into context within a token budget; never dump unbounded project content into prompts.
 - Never overwrite existing project files without approval.
 - Never install or upgrade dependencies without approval.
 - Never execute arbitrary commands suggested by web search results.

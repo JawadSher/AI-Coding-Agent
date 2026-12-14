@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import uuid
+
+from .config import PERMISSION_MODE
 from .graph.builder import graph
+from .response_log import reset_response_log
 
 
 def create_initial_state() -> dict[str, object]:
@@ -24,20 +28,32 @@ def create_initial_state() -> dict[str, object]:
         "operation_status": "pending",
         "approved_operations": [],
         "modified_files": [],
+        "deleted_paths": [],
         "test_results": None,
         "validation_status": "pending",
         "retry_count": 0,
         "max_retries": 5,
         "execution_status": "running",
+        "agent_findings": "",
+        "agent_steps": 0,
+        "permission_mode": PERMISSION_MODE,
+        "session_allowlist": [],
+        "project_instructions": "",
+        "mentioned_files": [],
     }
 
 
 def main() -> None:
     """Run the AI Coding Agent continuously until the developer exits."""
     print("AI Coding Agent ready.")
+    thread_id = str(uuid.uuid4())
 
     while True:
-        result = graph.invoke(create_initial_state())
+        reset_response_log()
+        result = graph.invoke(
+            create_initial_state(),
+            config={"configurable": {"thread_id": thread_id}},
+        )
 
         if isinstance(result, dict):
             execution_status = result.get("execution_status", "")

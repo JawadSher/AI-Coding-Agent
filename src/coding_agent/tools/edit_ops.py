@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import os
 import shutil
 from pathlib import Path
 from typing import Any
@@ -255,8 +256,104 @@ def create_file(
         return {"success": False, "error": str(exc)}
 
 
+def _backup_path(file_path: Path) -> str | None:
+    """Preserve a file or directory tree before deletion.
+
+    The backup sits next to the target as ``<name>.coding-agent.bak`` so it
+    can be restored by renaming it back. Returns the backup path or None.
+    """
+    backup_path = file_path.with_name(f"{file_path.name}.coding-agent.bak")
+    try:
+        if backup_path.exists():
+            if backup_path.is_dir() and not backup_path.is_symlink():
+                shutil.rmtree(backup_path)
+            else:
+                backup_path.unlink()
+        if file_path.is_dir() and not file_path.is_symlink():
+            shutil.copytree(file_path, backup_path, symlinks=True)
+        else:
+            shutil.copy2(file_path, backup_path, follow_symlinks=False)
+        return str(backup_path)
+    except OSError:
+        return None
+
+
+def _remove_path(file_path: Path) -> None:
+    """Remove a file, symlink, or directory tree without following symlinks."""
+    if file_path.is_symlink() or file_path.is_file():
+        file_path.unlink()
+    elif file_path.is_dir():
+        shutil.rmtree(file_path)
+
+
+def _count_tree(root: Path) -> tuple[int, int, int]:
+    """Return (file_count, directory_count, total_bytes) for a path."""
+    if root.is_symlink() or root.is_file():
+        try:
+            return 1, 0, root.lstat().st_size
+        except OSError:
+            return 1, 0, 0
+    files = 0
+    dirs = 0
+    total = 0
+    for current, dir_names, file_names in os.walk(root):
+        dirs += len(dir_names)
+        for name in file_names:
+            files += 1
+            try:
+                total += (Path(current) / name).lstat().st_size
+            except OSError:
+                continue
+    return files, dirs, total
+
+
+def preview_delete(path: str | Path, base: str | Path | None = None) -> dict[str, Any]:
+    """Describe what a deletion would remove, without deleting anything.
+
+    Used to show the user an approval preview (file count, size, and the
+    paths involved) before any destructive operation is approved.
+    """
+    try:
+        target = _resolve_path(path, base)
+        base_path = Path(base).resolve() if base else None
+        if base_path:
+            err = _validate_target(target, base_path)
+            if err:
+                return {"success": False, "error": err, "exists": False}
+        if not target.exists() and not target.is_symlink():
+            return {
+                "success": False,
+                "error": f"Path does not exist: {target}",
+                "exists": False,
+            }
+
+        is_dir = target.is_dir() and not target.is_symlink()
+        files, dirs, total = _count_tree(target)
+        entries: list[str] = []
+        if is_dir:
+            for current, dir_names, file_names in os.walk(target):
+                dir_names.sort()
+                for name in sorted(file_names):
+                    entries.append(str(Path(current) / name))
+        return {
+            "success": True,
+            "error": None,
+            "exists": True,
+            "path": str(target),
+            "is_directory": is_dir,
+            "is_project_root": bool(base_path and target == base_path),
+            "file_count": files,
+            "directory_count": dirs,
+            "total_bytes": total,
+            "entries": entries[:50],
+            "truncated": len(entries) > 50,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"success": False, "error": str(exc), "exists": False}
+
+
 def delete_file(path: str | Path, base: str | Path | None = None) -> dict[str, Any]:
-    """Delete a file. Returns success/failure."""
+    """Delete a single file after backing it up. Returns success/failure."""
     try:
         file_path = _resolve_path(path, base)
         base_path = Path(base).resolve() if base else None
@@ -265,13 +362,127 @@ def delete_file(path: str | Path, base: str | Path | None = None) -> dict[str, A
             if err:
                 return {"success": False, "error": err}
 
-        if not file_path.exists():
+        if not file_path.exists() and not file_path.is_symlink():
             return {"success": False, "error": f"File does not exist: {file_path}"}
-        if not file_path.is_file():
-            return {"success": False, "error": f"Not a file: {file_path}"}
+        if file_path.is_dir() and not file_path.is_symlink():
+            return {
+                "success": False,
+                "error": f"Not a file: {file_path}. Use delete_path for folders.",
+            }
 
+        backup = _backup_path(file_path)
         file_path.unlink()
-        return {"success": True, "error": None}
+        return {"success": True, "error": None, "backup": backup}
+    except Exception as exc:  # noqa: BLE001
+        return {"success": False, "error": str(exc)}
+
+
+def delete_directory(
+    path: str | Path,
+    base: str | Path | None = None,
+    recursive: bool = True,
+) -> dict[str, Any]:
+    """Delete a directory (recursively by default) after backing it up.
+
+    Refuses to delete the approved project root itself; use
+    :func:`delete_path` with ``allow_project_root=True`` for that case,
+    which the approval flow only offers behind a typed confirmation.
+    """
+    try:
+        dir_path = _resolve_path(path, base)
+        base_path = Path(base).resolve() if base else None
+        if base_path:
+            err = _validate_target(dir_path, base_path)
+            if err:
+                return {"success": False, "error": err}
+            if dir_path == base_path:
+                return {
+                    "success": False,
+                    "error": (
+                        "Refusing to delete the approved project root with "
+                        "delete_directory; use delete_path(allow_project_root=True) "
+                        "behind explicit typed confirmation."
+                    ),
+                }
+
+        if not dir_path.exists():
+            return {"success": False, "error": f"Directory does not exist: {dir_path}"}
+        if not dir_path.is_dir() or dir_path.is_symlink():
+            return {"success": False, "error": f"Not a directory: {dir_path}"}
+
+        if not recursive and any(dir_path.iterdir()):
+            return {
+                "success": False,
+                "error": f"Directory is not empty: {dir_path}",
+            }
+
+        files, dirs, total = _count_tree(dir_path)
+        backup = _backup_path(dir_path)
+        if recursive:
+            shutil.rmtree(dir_path)
+        else:
+            dir_path.rmdir()
+        return {
+            "success": True,
+            "error": None,
+            "backup": backup,
+            "file_count": files,
+            "directory_count": dirs,
+            "total_bytes": total,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"success": False, "error": str(exc)}
+
+
+def delete_path(
+    path: str | Path,
+    base: str | Path | None = None,
+    allow_project_root: bool = False,
+) -> dict[str, Any]:
+    """Delete a file, folder, or (with explicit opt-in) the project root.
+
+    This is the single entry point the approval flow uses for every
+    deletion. Safety rules, enforced here regardless of caller:
+
+    - The target must stay inside the approved project directory.
+    - The project root itself is refused unless ``allow_project_root``.
+    - Symlinks are removed as links; their targets are never followed.
+    - A ``<name>.coding-agent.bak`` backup is created before removal.
+    """
+    try:
+        target = _resolve_path(path, base)
+        base_path = Path(base).resolve() if base else None
+        if base_path:
+            err = _validate_target(target, base_path)
+            if err:
+                return {"success": False, "error": err}
+            if target == base_path and not allow_project_root:
+                return {
+                    "success": False,
+                    "error": (
+                        "Refusing to delete the approved project root. "
+                        "Pass allow_project_root=True only after the user "
+                        "confirms the full project deletion."
+                    ),
+                }
+
+        if not target.exists() and not target.is_symlink():
+            return {"success": False, "error": f"Path does not exist: {target}"}
+
+        is_dir = target.is_dir() and not target.is_symlink()
+        files, dirs, total = _count_tree(target)
+        backup = _backup_path(target)
+        _remove_path(target)
+        return {
+            "success": True,
+            "error": None,
+            "backup": backup,
+            "is_directory": is_dir,
+            "is_project_root": bool(base_path and target == base_path),
+            "file_count": files,
+            "directory_count": dirs,
+            "total_bytes": total,
+        }
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "error": str(exc)}
 

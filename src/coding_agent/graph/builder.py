@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
 from ..state import AgentState
@@ -18,6 +19,7 @@ def build_graph() -> StateGraph:
     workflow.add_node("inspect_project", nodes.inspect_project)
     workflow.add_node("investigate_error", nodes.investigate_error)
     workflow.add_node("research_problem", nodes.research_problem)
+    workflow.add_node("agent_loop", nodes.agent_loop)
     workflow.add_node("propose_solution", nodes.propose_solution)
     workflow.add_node("request_approval", nodes.request_approval)
     workflow.add_node("apply_changes", nodes.apply_changes)
@@ -63,7 +65,15 @@ def build_graph() -> StateGraph:
             "propose_solution": "propose_solution",
         },
     )
-    workflow.add_edge("research_problem", "propose_solution")
+    workflow.add_edge("research_problem", "agent_loop")
+    workflow.add_conditional_edges(
+        "agent_loop",
+        edges.route_after_agent_loop,
+        {
+            "propose_solution": "propose_solution",
+            "final_report": "final_report",
+        },
+    )
     workflow.add_conditional_edges(
         "propose_solution",
         edges.route_after_propose,
@@ -102,7 +112,7 @@ def build_graph() -> StateGraph:
     workflow.add_edge("prepare_next_task", "inspect_project")
     workflow.add_edge("final_report", END)
 
-    return workflow.compile()
+    return workflow.compile(checkpointer=MemorySaver())
 
 
 graph = build_graph()

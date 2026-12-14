@@ -7,10 +7,15 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ..config import AGENT_LOOP_ENABLED, AGENT_LOOP_MAX_STEPS
+from ..context import build_context, load_project_instructions, resolve_mentions
+from ..events import emit_event, reset_events
 from ..llm import LLMClient
+from ..permissions import ASK, DENY, PermissionPolicy
 from ..response_log import reset_response_log
 from ..state import AgentState
 from ..tools import edit_ops, file_ops, project, terminal, web
+from ..tools.registry import REGISTRY
 
 
 def append_task_summary(state: AgentState, summary: str) -> None:
@@ -23,6 +28,43 @@ def append_task_summary(state: AgentState, summary: str) -> None:
     entries = [line.strip() for line in state.task_summary.split("\n") if line.strip()]
     entries.append(summary)
     state.task_summary = "\n".join(entries[-8:])
+
+
+def _policy(state: AgentState) -> PermissionPolicy:
+    """Build the permission policy for the current task state."""
+    return PermissionPolicy(
+        mode=state.permission_mode or "ask",
+        session_allowlist=set(state.session_allowlist),
+    )
+
+
+def _operation_diff(operation: dict[str, Any], project_dir: str) -> str:
+    """Best-effort unified diff preview for an edit operation."""
+    op = str(operation.get("operation", "")).strip().upper()
+    path_part = str(operation.get("path", "")).strip()
+    try:
+        if op == "REPLACE_TEXT":
+            target = Path(path_part)
+            if not target.is_absolute():
+                target = Path(project_dir) / target
+            if target.is_file():
+                original = target.read_text(encoding="utf-8")
+                proposed = original.replace(
+                    str(operation.get("old_text", "")),
+                    str(operation.get("new_text", "")),
+                )
+                return edit_ops.get_file_diff(
+                    path_part, proposed, base=project_dir
+                ).get("diff", "")
+        if op == "CREATE_FILE":
+            return edit_ops.get_file_diff(
+                path_part,
+                str(operation.get("content", "")),
+                base=project_dir,
+            ).get("diff", "")
+    except Exception:  # noqa: BLE001 - preview is best-effort
+        return ""
+    return ""
 
 
 def summarize_llm_error(exc: Exception) -> str:
@@ -57,6 +99,7 @@ def user_input(state: AgentState) -> AgentState:
     # Start logging only after a real task is entered. Resetting before input
     # erases the previous task's log when the next input is just "q".
     reset_response_log()
+    reset_events()
     state.user_request = request
     tasks = split_task_request(request)
     if len(tasks) > 1:
@@ -284,6 +327,26 @@ def inspect_project(state: AgentState) -> AgentState:
             state.relevant_code_snippets = [source["content"]]
             state.dependency_info["target_file"] = state.current_file
 
+    # Project instructions (AGENTS.md / CLAUDE.md / README.md) and @mentions.
+    state.project_instructions = load_project_instructions(project_dir)
+    mentions = resolve_mentions(state.user_request, project_dir)
+    state.mentioned_files = [m["path"] for m in mentions if m["kind"] == "file"]
+    for mention in mentions:
+        if (
+            mention["kind"] == "file"
+            and mention["content"] not in state.relevant_code_snippets
+        ):
+            state.relevant_code_snippets.append(mention["content"])
+    if state.project_instructions:
+        append_task_summary(
+            state, "Loaded project instructions for this task's context."
+        )
+    if state.mentioned_files:
+        append_task_summary(
+            state,
+            f"Resolved {len(state.mentioned_files)} @mentioned file(s) into context.",
+        )
+
     state.execution_status = "project_inspected"
     append_task_summary(
         state,
@@ -355,6 +418,107 @@ def research_problem(state: AgentState) -> AgentState:
     return state
 
 
+def agent_loop(state: AgentState) -> AgentState:
+    """Bounded LLM tool-loop: the model explores with read-only tools itself.
+
+    Runs only when enabled and the permission mode allows reads. Any failure
+    (no native tool-calling, provider error) falls back to the classic
+    propose flow with whatever findings were gathered so far.
+    """
+    if not AGENT_LOOP_ENABLED:
+        state.execution_status = "agent_loop_skipped"
+        return state
+
+    project_dir = state.project_directory or str(Path.cwd())
+    tools = REGISTRY.openai_tools(read_only_only=True)
+    system_prompt = (
+        "You are a senior AI coding agent exploring a project. "
+        "Use the read-only tools to inspect only the files relevant to the request. "
+        "When you have enough information, reply with a concise summary of findings "
+        "(relevant files, root cause candidates, exact locations). Do not propose edits yet."
+    )
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt},
+        {
+            "role": "user",
+            "content": (
+                f"Request: {state.user_request}\n"
+                f"Project: {project_dir}\n"
+                f"Task summary: {state.task_summary or 'No prior steps.'}\n"
+                f"Root cause so far: {state.root_cause or 'not identified'}"
+            ),
+        },
+    ]
+
+    try:
+        llm = LLMClient()
+    except Exception as exc:  # noqa: BLE001
+        state.execution_status = f"agent_loop_failed: {summarize_llm_error(exc)}"
+        return state
+
+    findings = ""
+    for step in range(1, AGENT_LOOP_MAX_STEPS + 1):
+        state.agent_steps = step
+        try:
+            reply = llm.chat_with_tools(messages, tools)
+        except Exception as exc:  # noqa: BLE001
+            emit_event("agent_loop_error", error=summarize_llm_error(exc), step=step)
+            break
+        tool_calls = reply.get("tool_calls") or []
+        if not tool_calls:
+            findings = str(reply.get("content", "")).strip()
+            break
+        messages.append(
+            {
+                "role": "assistant",
+                "content": reply.get("content", ""),
+                "tool_calls": [
+                    {
+                        "id": call.get("id", ""),
+                        "type": "function",
+                        "function": {
+                            "name": call.get("name", ""),
+                            "arguments": call.get("arguments", "{}"),
+                        },
+                    }
+                    for call in tool_calls
+                ],
+            }
+        )
+        for call in tool_calls:
+            name = str(call.get("name", ""))
+            try:
+                arguments = json.loads(call.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                arguments = {}
+            emit_event("tool_call", tool=name, arguments=arguments, step=step)
+            result = REGISTRY.dispatch(name, arguments, base=project_dir)
+            emit_event(
+                "tool_result",
+                tool=name,
+                success=bool(result.get("success", result.get("error") is None)),
+                step=step,
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.get("id", ""),
+                    "content": json.dumps(result, default=str)[:8000],
+                }
+            )
+
+    if findings:
+        state.agent_findings = findings
+        append_task_summary(
+            state, f"Agent tool-loop gathered findings: {findings[:200]}"
+        )
+        emit_event("agent_loop_complete", steps=state.agent_steps)
+    state.execution_status = "agent_loop_complete"
+    return state
+
+
 def propose_solution(state: AgentState) -> AgentState:
     """Propose a solution based on gathered information."""
     print("Preparing a focused solution...")
@@ -363,6 +527,16 @@ def propose_solution(state: AgentState) -> AgentState:
         "\n\n".join(state.relevant_code_snippets)
         if state.relevant_code_snippets
         else ""
+    )
+    project_dir = state.project_directory or str(Path.cwd())
+    context_block = build_context(
+        project_dir=project_dir,
+        user_request=state.user_request,
+        task_summary=state.task_summary,
+        target_file=target_file,
+        target_content=target_content,
+        config_files=state.dependency_info.get("config_files", {}),
+        research_results=state.research_results,
     )
     context = {
         "user_request": state.user_request,
@@ -375,6 +549,9 @@ def propose_solution(state: AgentState) -> AgentState:
         "modified_files": state.modified_files,
         "config_files": state.dependency_info.get("config_files", {}),
         "research_results": state.research_results,
+        "agent_findings": state.agent_findings,
+        "project_instructions": state.project_instructions,
+        "mentioned_files": state.mentioned_files,
     }
     prompt = (
         "You are a senior AI coding agent. Based on the following context, investigate and propose targeted fixes.\n"
@@ -385,8 +562,8 @@ def propose_solution(state: AgentState) -> AgentState:
         "section, why it is incorrect, the proposed edit, and the expected result. Do NOT modify files yet.\n"
         "If the target file is not identified or is outside the approved project, explain what is missing instead "
         "of guessing.\n\n"
-        "Context:\n{context}"
-    ).format(context=context)
+        "Context:\n{context}\n\nAssembled context:\n{context_block}"
+    ).format(context=context, context_block=context_block)
     try:
         llm = LLMClient()
         proposal = llm.chat(
@@ -452,6 +629,8 @@ def request_approval(state: AgentState) -> AgentState:
         return state
 
     print("\nSTRUCTURED FILE OPERATIONS:")
+    policy = _policy(state)
+    project_dir = state.project_directory or str(Path.cwd())
     approved: list[dict[str, Any]] = []
     for index, operation in enumerate(operations, start=1):
         op = str(operation.get("operation", "")).strip().upper()
@@ -460,22 +639,54 @@ def request_approval(state: AgentState) -> AgentState:
             operation.get("approval_stage", "")
         ).strip() or default_approval_stage(op)
         reason = str(operation.get("approval_reason", "")).strip()
+        spec = REGISTRY.by_operation(op)
+        risk = spec.risk if spec else "write"
+        decision = policy.classify(spec.name if spec else op.lower(), risk, operation)
+        emit_event(
+            "permission_decision",
+            operation=op,
+            stage=stage,
+            decision=decision,
+            path=path,
+        )
 
-        print(f"\n[{index}] Stage: {stage}")
-        print(f"    Action: {op}")
-        print(f"    Path: {path}")
-        if reason:
-            print(f"    LLM reason: {reason}")
-
-        try:
-            answer = (
-                input(f"\nApprove this {stage.replace('_', ' ')} stage? (yes/no): ")
-                .strip()
-                .lower()
+        if decision == DENY:
+            print(
+                f"\n[{index}] Stage: {stage} — DENIED by permission policy "
+                f"(mode={policy.mode}). Skipping."
             )
-        except EOFError:
-            answer = "no"
-        if answer in {"y", "yes"}:
+            continue
+
+        preview: dict[str, Any] | None = None
+        if op in {"DELETE_FILE", "DELETE_PATH"}:
+            preview = edit_ops.preview_delete(path, base=project_dir)
+            if not preview.get("success"):
+                print(f"\n[{index}] Stage: {stage}")
+                print(f"    Deletion preview unavailable: {preview.get('error')}")
+                print("    This deletion stage will not be approved.")
+                continue
+            if preview.get("is_project_root"):
+                stage = "delete_project"
+                operation["approval_stage"] = stage
+
+        if decision == ASK:
+            diff = _operation_diff(operation, project_dir)
+            if diff:
+                print(f"\n[{index}] Proposed diff:\n{diff}")
+            if policy.confirm_stage(
+                stage=stage,
+                operation=op,
+                path=path,
+                reason=reason,
+                preview=preview,
+                project_dir=project_dir,
+            ):
+                approved.append(operation)
+                emit_event("approval_granted", operation=op, stage=stage, path=path)
+            else:
+                emit_event("approval_denied", operation=op, stage=stage, path=path)
+        else:  # ALLOW (auto mode / session allowlist)
+            print(f"\n[{index}] Stage: {stage} — allowed by permission policy.")
             approved.append(operation)
 
     state.approved_operations = approved
@@ -496,10 +707,49 @@ def default_approval_stage(operation: str) -> str:
     return {
         "CREATE_FILE": "create_file",
         "DELETE_FILE": "delete_file",
+        "DELETE_PATH": "delete_folder",
         "INSERT_LINES": "insert_content",
         "REPLACE_LINES": "replace_content",
         "REPLACE_TEXT": "edit_file",
     }.get(operation, "edit_file")
+
+
+def _format_bytes(total: int) -> str:
+    """Render a byte count as a short human-readable size."""
+    size = float(total)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+def _approve_deletion(state: AgentState, operation: dict[str, Any], stage: str) -> bool:
+    """Ask for deletion approval with a preview and strength-scaled confirmation.
+
+    Kept for backward compatibility; the approval flow now delegates to
+    :class:`PermissionPolicy.confirm_stage`. Single files need a plain
+    yes/no. Folders need the user to type DELETE. Deleting the approved
+    project root itself needs DELETE plus the project folder name.
+    """
+    project_dir = state.project_directory or str(Path.cwd())
+    path_part = str(operation.get("path", "")).strip()
+    preview = edit_ops.preview_delete(path_part, base=project_dir)
+    if not preview.get("success"):
+        print(f"    Deletion preview unavailable: {preview.get('error')}")
+        print("    This deletion stage will not be approved.")
+        return False
+    if preview.get("is_project_root"):
+        stage = "delete_project"
+        operation["approval_stage"] = stage
+    return _policy(state).confirm_stage(
+        stage=stage,
+        operation=str(operation.get("operation", "")).strip().upper(),
+        path=path_part,
+        reason=str(operation.get("approval_reason", "")).strip(),
+        preview=preview,
+        project_dir=project_dir,
+    )
 
 
 def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
@@ -518,10 +768,18 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
         '{"operation":"CREATE_FILE","path":"src/example.py","content":"complete file content",'
         '"approval_stage":"create_file","approval_reason":"Create a new module required by the solution"},'
         '{"operation":"DELETE_FILE","path":"src/example.py",'
-        '"approval_stage":"delete_file","approval_reason":"Remove an obsolete file"}]\n'
+        '"approval_stage":"delete_file","approval_reason":"Remove an obsolete file"},'
+        '{"operation":"DELETE_PATH","path":"src/old_module",'
+        '"approval_stage":"delete_folder","approval_reason":"Remove an obsolete folder and its contents"},'
+        '{"operation":"DELETE_PATH","path":".",'
+        '"approval_stage":"delete_project","approval_reason":"Delete the entire approved project folder"}]\n'
         "Choose the approval_stage according to the actual side effect. Use one of: create_file, "
-        "edit_file, replace_content, insert_content, delete_file. Include a short approval_reason for every operation.\n"
-        "Only create or edit files inside the approved project. Prefer targeted modifications. "
+        "edit_file, replace_content, insert_content, delete_file, delete_folder, delete_project. "
+        "Include a short approval_reason for every operation.\n"
+        "Use DELETE_FILE only for a single file and DELETE_PATH for a folder or the whole project. "
+        "Deletion is destructive: propose it only when the user explicitly asked to delete that "
+        "file, folder, or project, and never as a side effect of an unrelated fix.\n"
+        "Only create, edit, or delete files inside the approved project. Prefer targeted modifications. "
         "CREATE_FILE must include complete valid content. Never include secrets or unrelated files.\n\n"
         "Short task summary of completed work:\n"
         f"{state.task_summary or 'No prior steps completed.'}\n\n"
@@ -531,6 +789,10 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
         f"{state.dependency_info.get('target_file') or state.current_file or 'not identified'}\n\n"
         "Current target file content (use exact text for replacements):\n"
         f"{'\n\n'.join(state.relevant_code_snippets) or 'No target file content was loaded.'}\n\n"
+        "Agent findings (from read-only exploration):\n"
+        f"{state.agent_findings or 'None.'}\n\n"
+        "Project instructions:\n"
+        f"{state.project_instructions or 'None.'}\n\n"
         "Proposed solution:\n"
         f"{state.proposed_changes or ''}"
     )
@@ -576,7 +838,9 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
                 continue
         if operations is None:
             state.operation_status = "generation_failed"
-            state.execution_status = "operation_generation_failed: model returned invalid JSON"
+            state.execution_status = (
+                "operation_generation_failed: model returned invalid JSON"
+            )
             return []
 
     if isinstance(operations, dict):
@@ -584,7 +848,9 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
 
     if not isinstance(operations, list):
         state.operation_status = "generation_failed"
-        state.execution_status = "operation_generation_failed: expected a JSON array of operations"
+        state.execution_status = (
+            "operation_generation_failed: expected a JSON array of operations"
+        )
         return []
 
     supported = {
@@ -593,6 +859,7 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
         "INSERT_LINES",
         "CREATE_FILE",
         "DELETE_FILE",
+        "DELETE_PATH",
     }
     supported_stages = {
         "create_file",
@@ -600,6 +867,8 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
         "replace_content",
         "insert_content",
         "delete_file",
+        "delete_folder",
+        "delete_project",
     }
     normalized: list[dict[str, Any]] = []
     for operation in operations:
@@ -660,6 +929,12 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
                 except OSError, UnicodeDecodeError:
                     pass
 
+        # Deletion idempotency: a target that is already gone was deleted in
+        # a previous pass. Never ask for deletion approval again.
+        if op in {"DELETE_FILE", "DELETE_PATH"} and not target.exists():
+            state.operation_status = "already_applied"
+            continue
+
         stage = str(operation.get("approval_stage", "")).strip()
         if stage not in supported_stages:
             stage = default_approval_stage(op)
@@ -697,47 +972,34 @@ def apply_changes(state: AgentState) -> AgentState:
             continue
         op = str(operation.get("operation", "")).strip().upper()
         path_part = str(operation.get("path", "")).strip()
-        try:
-            if op == "REPLACE_TEXT":
-                result = edit_ops.replace_text(
-                    path_part,
-                    str(operation.get("old_text", "")),
-                    str(operation.get("new_text", "")),
-                    base=project_dir,
+        spec = REGISTRY.by_operation(op)
+        if spec is None:
+            result = {"success": False, "error": f"Unsupported operation: {op}"}
+        else:
+            arguments = {
+                key: value
+                for key, value in operation.items()
+                if key not in {"operation", "approval_stage", "approval_reason"}
+            }
+            if op == "DELETE_PATH":
+                arguments["allow_project_root"] = (
+                    str(operation.get("approval_stage", "")).strip() == "delete_project"
                 )
-            elif op == "REPLACE_LINES":
-                result = edit_ops.replace_lines(
-                    path_part,
-                    int(operation.get("start_line", 0)),
-                    int(operation.get("end_line", 0)),
-                    str(operation.get("new_content", "")),
-                    base=project_dir,
-                )
-            elif op == "INSERT_LINES":
-                result = edit_ops.insert_lines(
-                    path_part,
-                    int(operation.get("line_number", 1)),
-                    str(operation.get("content", "")),
-                    base=project_dir,
-                )
-            elif op == "CREATE_FILE":
-                result = edit_ops.create_file(
-                    path_part,
-                    str(operation.get("content", "")),
-                    base=project_dir,
-                )
-            elif op == "DELETE_FILE":
-                result = edit_ops.delete_file(
-                    path_part,
-                    base=project_dir,
-                )
-            else:
-                result = {"success": False, "error": f"Unsupported operation: {op}"}
-        except (TypeError, ValueError) as exc:
-            result = {"success": False, "error": str(exc)}
+            emit_event("tool_call", tool=spec.name, operation=op, path=path_part)
+            result = REGISTRY.dispatch(spec.name, arguments, base=project_dir)
+            emit_event(
+                "tool_result",
+                tool=spec.name,
+                operation=op,
+                success=bool(result.get("success")),
+                error=result.get("error"),
+            )
 
         if result.get("success"):
-            if path_part and path_part not in state.modified_files:
+            if op in {"DELETE_FILE", "DELETE_PATH"}:
+                if path_part and path_part not in state.deleted_paths:
+                    state.deleted_paths.append(path_part)
+            elif path_part and path_part not in state.modified_files:
                 state.modified_files.append(path_part)
         else:
             operation_failed = True
@@ -752,6 +1014,12 @@ def apply_changes(state: AgentState) -> AgentState:
         f"Applied approved operations to {len(state.modified_files)} file(s): "
         + (", ".join(state.modified_files) or "none"),
     )
+    if state.deleted_paths:
+        append_task_summary(
+            state,
+            f"Deleted {len(state.deleted_paths)} approved path(s): "
+            + ", ".join(state.deleted_paths),
+        )
     return state
 
 
@@ -760,11 +1028,25 @@ def validate_changes(state: AgentState) -> AgentState:
     print("Validating the changes...")
     project_dir = state.project_directory or str(Path.cwd())
 
-    # Syntax check modified files
+    # A deleted project root leaves nothing to validate.
+    if not Path(project_dir).exists():
+        state.test_results = (
+            "Project folder was deleted with approval; nothing remains to validate."
+        )
+        state.validation_status = "passed"
+        state.execution_status = "validated"
+        append_task_summary(
+            state, "Validation passed: approved project deletion completed."
+        )
+        return state
+
+    # Syntax check modified files (deleted paths are expected to be gone)
     for file_path in state.modified_files:
         resolved_path = Path(file_path)
         if not resolved_path.is_absolute():
             resolved_path = Path(project_dir) / resolved_path
+        if not resolved_path.exists():
+            continue
         result = terminal.check_source_syntax(resolved_path)
         if not result.get("valid"):
             state.test_results = f"Syntax error in {file_path}: {result.get('error')}"
@@ -809,6 +1091,8 @@ def validate_changes(state: AgentState) -> AgentState:
         resolved_path = Path(file_path)
         if not resolved_path.is_absolute():
             resolved_path = Path(project_dir) / resolved_path
+        if not resolved_path.exists():
+            continue
         if resolved_path.suffix.lower() != ".py":
             continue
         try:
@@ -868,6 +1152,11 @@ def prepare_next_task(state: AgentState) -> AgentState:
     state.planned_operations = []
     state.operation_status = "pending"
     state.modified_files = []
+    state.deleted_paths = []
+    state.agent_findings = ""
+    state.agent_steps = 0
+    state.project_instructions = ""
+    state.mentioned_files = []
     state.test_results = None
     state.validation_status = "pending"
     state.execution_status = "running_next_task"
@@ -902,15 +1191,27 @@ def retry_or_finish(state: AgentState) -> AgentState:
 def final_report(state: AgentState) -> AgentState:
     """Provide a concise final report."""
     modified = ", ".join(state.modified_files) if state.modified_files else "None"
+    deleted = ", ".join(state.deleted_paths) if state.deleted_paths else "None"
     append_task_summary(
         state,
         f"Finalized task: validation={state.validation_status}, "
-        f"modified files={len(state.modified_files)}.",
+        f"modified files={len(state.modified_files)}, "
+        f"deleted paths={len(state.deleted_paths)}.",
     )
     print("\nFINAL REPORT")
     print(f"  Files modified: {modified}")
+    print(f"  Paths deleted: {deleted}")
     print(f"  Validation: {state.validation_status}")
     print(f"  Status: {state.execution_status}")
     print(f"  Retries: {state.retry_count}/{state.max_retries}")
-    print("  Full details: response.md\n")
+    print(f"  Permission mode: {state.permission_mode}")
+    print(f"  Agent steps: {state.agent_steps}")
+    print("  Full details: response.md | events.jsonl\n")
+    emit_event(
+        "final_report",
+        modified_files=state.modified_files,
+        deleted_paths=state.deleted_paths,
+        validation_status=state.validation_status,
+        execution_status=state.execution_status,
+    )
     return state

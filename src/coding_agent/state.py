@@ -70,6 +70,10 @@ class AgentState(BaseModel):
     modified_files: list[str] = Field(
         default_factory=list, description="Files modified during this session"
     )
+    deleted_paths: list[str] = Field(
+        default_factory=list,
+        description="Files/folders deleted during this session (with backups)",
+    )
 
     # Testing and validation
     test_results: str | None = Field(
@@ -88,4 +92,26 @@ class AgentState(BaseModel):
     # Execution status
     execution_status: str = Field(
         default="running", description="running | completed | failed | blocked"
+    )
+
+    # Agent tool-loop (LLM-driven read-only exploration)
+    agent_findings: str = Field(
+        default="",
+        description="Findings gathered by the bounded agent tool-loop",
+    )
+    agent_steps: int = Field(
+        default=0, description="Tool-loop iterations used in this task"
+    )
+
+    # Permissions / context
+    permission_mode: str = Field(default="ask", description="ask | auto | readonly")
+    session_allowlist: list[str] = Field(
+        default_factory=list,
+        description="Tool names the user allowed for the rest of the session",
+    )
+    project_instructions: str = Field(
+        default="", description="Loaded AGENTS.md/CLAUDE.md/README instructions"
+    )
+    mentioned_files: list[str] = Field(
+        default_factory=list, description="Files resolved from @mentions"
     )

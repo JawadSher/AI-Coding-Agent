@@ -11,7 +11,9 @@ from .formatting import detect_language, validate_syntax
 
 
 def run_command(
-    command: str, working_directory: str | Path | None = None
+    command: str,
+    working_directory: str | Path | None = None,
+    timeout: int = 120,
 ) -> dict[str, Any]:
     """Run a shell command and capture its output.
 
@@ -25,12 +27,20 @@ def run_command(
             cwd=cwd,
             capture_output=True,
             text=True,
+            timeout=timeout,
         )
         return {
             "stdout": result.stdout,
             "stderr": result.stderr,
             "returncode": result.returncode,
             "error": None,
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "stdout": "",
+            "stderr": f"Command timed out after {timeout} seconds.",
+            "returncode": -1,
+            "error": "timeout",
         }
     except Exception as exc:  # noqa: BLE001
         return {"stdout": "", "stderr": "", "returncode": -1, "error": str(exc)}

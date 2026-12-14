@@ -26,12 +26,13 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 3. Traces reported errors and searches for root causes.
 4. Reads the complete target file, including other defects in the same file.
 5. Optionally performs focused Tavily web research.
-6. Streams a proposed solution to the terminal and `response.md`.
-7. Requests one run-level modification approval.
-8. Applies structured, targeted edits with syntax validation and backups.
-9. Runs relevant syntax checks, tests, or direct Python execution.
-10. Retries only when validation fails and stops at the configured limit.
-11. Produces a concise final report.
+6. Runs a bounded agent tool-loop: the LLM explores with read-only tools itself (configurable, falls back to the classic flow on any failure).
+7. Streams a proposed solution to the terminal and `response.md`.
+8. Requests one run-level modification approval.
+9. Applies structured, targeted edits with syntax validation and backups.
+10. Runs relevant syntax checks, tests, or direct Python execution.
+11. Retries only when validation fails and stops at the configured limit.
+12. Produces a concise final report.
 
 > The agent must never modify files or execute destructive commands without developer approval.
 
@@ -39,14 +40,20 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 
 ## Highlights
 
-- LangGraph-based stateful workflow
+- LangGraph-based stateful workflow with checkpointing
 - Streaming Groq responses in the terminal
 - Complete prompt and response log in `response.md`
+- Structured JSONL event log (`events.jsonl`) for tool calls, permission decisions, and approvals
 - One-time human approval per run
+- Centralized permission policy (`ask` / `auto` / `readonly` modes, dangerous-command denylist, session allowlist)
+- Tool registry with JSON schemas and risk levels for all 25 tools
+- Bounded LLM tool-loop for read-only exploration with graceful fallback
+- Project instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`) and `@file` mentions in context
+- Token-budgeted context assembly
 - Automatic investigation of the complete target file
 - Strict approved-project path boundaries
 - Targeted text, line, insertion, and file creation operations
-- LLM-decided approval stages for create, edit, insert, replace, and delete operations
+- LLM-decided approval stages for create, edit, insert, replace, and delete operations, with diff previews
 - Pre-write syntax validation
 - Automatic backup creation before edits
 - Python formatting with Black
@@ -85,15 +92,16 @@ flowchart TD
     C --> D[Investigate Error]
     D --> E{Research Needed?}
     E -->|Yes| F[Tavily Research]
-    E -->|No| G[Propose Solution]
+    E -->|No| G[Agent Tool-Loop]
     F --> G
-    G --> H[Run-Level Approval]
-    H -->|Approved| I[Apply Targeted Changes]
-    H -->|Rejected| J[Final Report]
-    I --> K[Validate Changes]
-    K -->|Passed| J
-    K -->|Failed and retries remain| G
-    K -->|Retry limit reached| J
+    G --> H[Propose Solution]
+    H --> I[Run-Level Approval]
+    I -->|Approved| J[Apply Targeted Changes]
+    I -->|Rejected| K[Final Report]
+    J --> L[Validate Changes]
+    L -->|Passed| K
+    L -->|Failed and retries remain| H
+    L -->|Retry limit reached| K
 ```
 
 ### LangGraph State
@@ -110,6 +118,9 @@ The agent maintains state across nodes for:
 - Modified files
 - Test and validation results
 - Retry count and execution status
+- Agent tool-loop findings and step count
+- Permission mode and session allowlist
+- Project instructions and `@mentioned` files
 
 ---
 
@@ -129,7 +140,10 @@ coding-agent/
 │   └── coding_agent/
 │       ├── cli.py
 │       ├── config.py
+│       ├── context.py
+│       ├── events.py
 │       ├── llm.py
+│       ├── permissions.py
 │       ├── state.py
 │       ├── response_log.py
 │       ├── graph/
@@ -141,6 +155,7 @@ coding-agent/
 │           ├── file_ops.py
 │           ├── formatting.py
 │           ├── project.py
+│           ├── registry.py
 │           ├── terminal.py
 │           └── web.py
 └── tests/
@@ -188,6 +203,10 @@ Then add your credentials:
 ```env
 GROQ_API_KEY=your_groq_api_key_here
 TAVILY_API_KEY=your_tavily_api_key_here
+# Optional overrides:
+# GROQ_MODEL=openai/gpt-oss-120b
+# CODING_AGENT_PERMISSION_MODE=ask
+# CODING_AGENT_AGENT_LOOP=1
 ```
 
 Never commit `.env` or paste API keys into source files or logs.
@@ -242,6 +261,8 @@ The agent supports:
 - New-file creation after approval
 - Targeted content insertion and replacement after approval
 - Related bug discovery within the target file
+- `@file` / `@folder` mentions to pull specific paths into context
+- Project instructions from `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, or `README.md`
 
 ---
 
@@ -271,12 +292,65 @@ Supported approval stages include:
 - `replace_content`
 - `insert_content`
 - `delete_file`
+- `delete_folder`
+- `delete_project`
 
-Each stage has to be approved before its operation is applied. Rejecting all stages produces no file modifications; rejecting one stage leaves the other approved stages unaffected.
+Each stage has to be approved before its operation is applied. Rejecting all stages produces no file modifications; rejecting one stage leaves the other approved stages unaffected. Edit stages show a unified diff preview before the prompt.
+
+### Permission Modes
+
+Every side-effecting stage is classified by a central permission policy ([permissions.py](/D:/Coding-Agent/src/coding_agent/permissions.py)) instead of ad-hoc prompts:
+
+| Mode | Behavior |
+|---|---|
+| `ask` (default) | Prompt for every side-effecting stage |
+| `auto` | Allow edits/creates/commands automatically; deletions still require confirmation |
+| `readonly` | Deny all side effects; read-only tools always allowed |
+
+Set the mode with `CODING_AGENT_PERMISSION_MODE` in `.env`. Dangerous shell commands (`rm -rf`, `curl | bash`, `shutdown`, fork bombs, etc.) are denied in every mode. Deletions always require typed confirmation regardless of mode (see below). Tools the user has allowed once can be added to the session allowlist so they are not prompted again.
+
+### Tool Registry and Agent Tool-Loop
+
+All 25 tools are registered in [registry.py](/D:/Coding-Agent/src/coding_agent/tools/registry.py) with a JSON schema, a risk level (`read` / `write` / `execute` / `destructive`), and an approval stage. The registry powers native LLM tool-calling, permission classification, and dispatch — adding a tool is a one-line registration.
+
+After research, a bounded agent tool-loop lets the LLM explore the project itself using read-only tools (up to 8 steps). Its findings feed the proposal step. Any failure (provider without tool-calling, network error) falls back gracefully to the classic flow. Disable it with `CODING_AGENT_AGENT_LOOP=0`.
+
+### Context Management
+
+Prompts are assembled by [context.py](/D:/Coding-Agent/src/coding_agent/context.py) within a token budget:
+
+- Project instructions from `AGENTS.md` / `CLAUDE.md` / `.cursorrules` / `README.md`
+- `@path` mentions in your request (files are read, folders are listed)
+- Rolling task summary, target file content, config files, research results
+
+### Events Log
+
+Every tool call, permission decision, approval, and validation outcome is appended as JSON to `events.jsonl` (cleared per task, git-ignored) for inspection and replay.
+
+### Deletion with Approval
+
+When you ask the agent to delete a file, a folder, or the whole project, it proposes a deletion operation and asks for approval before anything is removed. The confirmation strength scales with the blast radius:
+
+| Target | Confirmation required |
+|---|---|
+| Single file (`DELETE_FILE`) | `yes` |
+| Folder and its contents (`DELETE_PATH`) | Type `DELETE` |
+| Entire project folder (`DELETE_PATH` on `.`) | Type `DELETE <project-folder-name>` |
+
+Before asking, the agent shows a deletion preview: file/folder counts, total size, and the paths that will be removed. A backup is always kept next to the target as `<name>.coding-agent.bak` before removal, so a deletion can be undone by renaming the backup back. Deletions are restricted to the approved project directory — paths outside it are refused — and symlinks are removed as links without following their targets.
+
+Example requests:
+
+```text
+Delete the obsolete file src/old_module.py
+Delete the whole src/old_module folder
+Delete this entire project folder
+```
 
 The plan is idempotent:
 
 - An exact existing `CREATE_FILE` result is detected and is not presented for approval again.
+- A deletion whose target is already gone is detected and is not presented for approval again.
 - An existing file with different content is converted into a normal edit operation instead of a duplicate create operation.
 - Once a task has validated successfully, the agent continues to the next prompt rather than reprocessing the same operation plan.
 
@@ -299,7 +373,7 @@ The log includes:
 - Streaming timestamps
 - Prompt and response sections
 
-`response.md` is generated locally and ignored by Git because it may contain project context.
+`response.md` is generated locally and ignored by Git because it may contain project context. The structured [`events.jsonl`](events.jsonl) log records tool calls, permission decisions, approvals, and validation outcomes in the same way.
 
 ---
 
@@ -342,6 +416,7 @@ The agent is designed with the following constraints:
 - API keys are never written into generated files or committed logs.
 - File edits require explicit run-level approval.
 - Existing code is backed up before targeted writes.
+- Deletions require a preview plus confirmation scaled to the target (typed `DELETE` for folders, `DELETE <project-name>` for the whole project), and a `<name>.coding-agent.bak` backup is kept before removal.
 - Proposed content is syntax-validated before it is written.
 - No full-file regeneration is used for small fixes.
 - Dependency installation and destructive commands require separate approval.
@@ -395,6 +470,9 @@ uv run black src main.py tests
 - `insert_lines`
 - `create_file`
 - `delete_file`
+- `delete_directory`
+- `delete_path`
+- `preview_delete`
 - `get_file_diff`
 
 ### Validation

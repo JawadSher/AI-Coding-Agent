@@ -37,6 +37,13 @@ def route_after_investigate(state: AgentState) -> str:
 
 def route_after_research(state: AgentState) -> str:
     """Route after research."""
+    return "agent_loop"
+
+
+def route_after_agent_loop(state: AgentState) -> str:
+    """Route after the agent tool-loop — propose, or finish on failure."""
+    if state.execution_status.startswith("agent_loop_failed"):
+        return "final_report"
     return "propose_solution"
 
 
