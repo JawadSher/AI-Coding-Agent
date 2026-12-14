@@ -124,6 +124,53 @@ class ToolCallParsingTests(unittest.TestCase):
         self.assertEqual(call.arguments, {"path": "a.py"})
         self.assertIsNone(call.parse_error)
 
+    def test_parse_tool_call_accepts_client_normalized_shape(self) -> None:
+        call = parse_tool_call(
+            {
+                "id": "call-1",
+                "name": "read_file",
+                "arguments": {"path": "a.py"},
+                "raw_arguments": '{"path": "a.py"}',
+                "parse_error": None,
+                "validation_errors": [],
+                "valid": True,
+                "error_type": None,
+            }
+        )
+        self.assertEqual(call.id, "call-1")
+        self.assertEqual(call.arguments, {"path": "a.py"})
+        self.assertEqual(call.raw_arguments, '{"path": "a.py"}')
+        self.assertIsNone(call.parse_error)
+        self.assertEqual(call.validation_errors, [])
+
+    def test_parse_tool_call_preserves_client_parse_and_validation_errors(
+        self,
+    ) -> None:
+        malformed = parse_tool_call(
+            {
+                "id": "call-1",
+                "name": "read_file",
+                "arguments": {},
+                "raw_arguments": "{not json",
+                "parse_error": "Malformed JSON arguments: Expecting property name",
+                "validation_errors": [],
+            }
+        )
+        self.assertEqual(malformed.raw_arguments, "{not json")
+        self.assertIn("Malformed JSON", malformed.parse_error)
+
+        invalid = parse_tool_call(
+            {
+                "id": "call-2",
+                "name": "read_file",
+                "arguments": {},
+                "raw_arguments": "{}",
+                "parse_error": None,
+                "validation_errors": ["Missing required argument: path"],
+            }
+        )
+        self.assertEqual(invalid.validation_errors, ["Missing required argument: path"])
+
 
 class ToolExecutorTests(unittest.TestCase):
     def test_read_tool_returns_normalized_result(self) -> None:
@@ -312,6 +359,26 @@ class ToolExecutorTests(unittest.TestCase):
             self.assertTrue(result.get("denied"))
             runner.assert_not_called()
 
+    def test_client_validation_errors_are_not_executed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(
+                id="1",
+                name="create_file",
+                arguments={"path": "new.txt", "content": "hello\n"},
+                validation_errors=["Invalid arguments from client validation"],
+            )
+            result = execute_tool_call(
+                call,
+                registry=REGISTRY,
+                policy=_policy("auto"),
+                project_dir=temp_dir,
+                session=session,
+            )
+            self.assertFalse(result["success"])
+            self.assertEqual(result["error_type"], "invalid_arguments")
+            self.assertFalse(Path(temp_dir, "new.txt").exists())
+
     def test_multiple_read_calls_execute_in_parallel_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             Path(temp_dir, "a.py").write_text("A = 1\n", encoding="utf-8")
@@ -334,6 +401,31 @@ class ToolExecutorTests(unittest.TestCase):
 
 
 class AgentLoopRuntimeTests(unittest.TestCase):
+    def test_loop_supports_llm_without_registry_keyword(self) -> None:
+        class _MinimalLLM:
+            def __init__(self) -> None:
+                self.replies = [
+                    {
+                        "content": "No tools needed.",
+                        "tool_calls": [],
+                    }
+                ]
+
+            def chat_with_tools(self, messages, tools):
+                return self.replies.pop(0)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result = run_agent_loop(
+                llm=_MinimalLLM(),
+                tools=REGISTRY.openai_tools(names=STARTER_TOOL_NAMES),
+                registry=REGISTRY,
+                policy=_policy(),
+                project_dir=temp_dir,
+                user_request="explain",
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.findings, "No tools needed.")
+
     def test_loop_completes_without_tool_calls(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             result, llm = _run_loop(
@@ -377,6 +469,44 @@ class AgentLoopRuntimeTests(unittest.TestCase):
             ]
             self.assertEqual(len(tool_messages), 1)
             self.assertIn("1 / 0", tool_messages[0]["content"])
+
+    def test_loop_executes_client_normalized_tool_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "app.py").write_text("VALUE = 7\n", encoding="utf-8")
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "read_file",
+                                "arguments": {"path": "app.py"},
+                                "raw_arguments": '{"path": "app.py"}',
+                                "parse_error": None,
+                                "validation_errors": [],
+                                "valid": True,
+                                "error_type": None,
+                            }
+                        ],
+                        "finish_reason": "tool_calls",
+                        "has_tool_calls": True,
+                    },
+                    {
+                        "content": "Read app.py successfully.",
+                        "tool_calls": [],
+                        "finish_reason": "stop",
+                        "has_tool_calls": False,
+                    },
+                ],
+                temp_dir,
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.findings, "Read app.py successfully.")
+            tool_messages = [
+                message for message in llm.requests[1] if message["role"] == "tool"
+            ]
+            self.assertIn("VALUE = 7", tool_messages[0]["content"])
 
     def test_loop_handles_multiple_tool_calls_in_one_turn(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

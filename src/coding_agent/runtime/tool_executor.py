@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import difflib
-import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -13,6 +12,7 @@ from typing import Any
 from ..config import TOOL_TIMEOUT_SECONDS
 from ..events import emit_event
 from ..permissions import ALLOW, ASK, DENY, PermissionPolicy
+from ..tool_calls import normalize_raw_arguments, parse_tool_arguments
 from ..tools import edit_ops
 from ..tools.registry import (
     ToolRegistry,
@@ -41,43 +41,43 @@ class ToolCall:
     arguments: dict[str, Any] = field(default_factory=dict)
     raw_arguments: str = ""
     parse_error: str | None = None
-
-
-def parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str | None]:
-    """Parse and normalize the JSON arguments of one proposed tool call."""
-    if isinstance(raw, dict):
-        return raw, None
-    if raw is None or raw == "":
-        return {}, None
-    if not isinstance(raw, str):
-        return {}, "Tool arguments must be a JSON object string."
-    try:
-        value = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        return {}, f"Malformed JSON arguments: {exc.msg}"
-    if not isinstance(value, dict):
-        return {}, "Tool arguments must decode to a JSON object."
-    return value, None
+    validation_errors: list[str] = field(default_factory=list)
 
 
 def parse_tool_call(raw_call: dict[str, Any], index: int = 0) -> ToolCall:
-    """Convert a normalized LLM tool-call dict into a :class:`ToolCall`."""
+    """Convert a normalized LLM tool-call dict into a :class:`ToolCall`.
+
+    Accepts both the normalized client shape (parsed ``arguments`` plus optional
+    ``raw_arguments``/``parse_error``/``validation_errors`` metadata) and raw
+    test/legacy replies where ``arguments`` is a JSON string.
+    """
     call_id = str(raw_call.get("id") or f"call_{index}")
     name = str(raw_call.get("name") or "")
-    raw_arguments = raw_call.get("arguments", "{}")
-    arguments, parse_error = parse_tool_arguments(raw_arguments)
-    if raw_arguments is None or raw_arguments == "":
-        normalized_raw = "{}"
-    elif isinstance(raw_arguments, str):
-        normalized_raw = raw_arguments
+    raw_value = raw_call.get("arguments", "{}")
+    arguments, parse_error = parse_tool_arguments(raw_value)
+
+    raw_arguments = raw_call.get("raw_arguments")
+    if not isinstance(raw_arguments, str):
+        raw_arguments = raw_value
+    normalized_raw = normalize_raw_arguments(raw_arguments)
+
+    client_parse_error = raw_call.get("parse_error")
+    if client_parse_error:
+        parse_error = str(client_parse_error)
+
+    raw_validation_errors = raw_call.get("validation_errors") or []
+    if isinstance(raw_validation_errors, (list, tuple)):
+        validation_errors = [str(error) for error in raw_validation_errors]
     else:
-        normalized_raw = json.dumps(raw_arguments, default=str)
+        validation_errors = [str(raw_validation_errors)]
+
     return ToolCall(
         id=call_id,
         name=name,
         arguments=arguments,
         raw_arguments=normalized_raw,
         parse_error=parse_error,
+        validation_errors=validation_errors,
     )
 
 
@@ -246,13 +246,31 @@ def execute_tool_call(
 
     if call.parse_error:
         emit_event("tool_call_invalid", tool=call.name, reason=call.parse_error)
-        return _error_envelope(call.name, call.parse_error)
+        return _error_envelope(
+            call.name, call.parse_error, error_type="malformed_arguments"
+        )
 
     spec = registry.get(call.name)
     if spec is None:
         error = f"Unknown tool: {call.name}"
         emit_event("tool_call_invalid", tool=call.name, reason=error)
-        return _error_envelope(call.name, error)
+        return _error_envelope(call.name, error, error_type="unknown_tool")
+
+    if call.validation_errors:
+        errors = call.validation_errors
+        error = f"Invalid arguments for {call.name}: " + "; ".join(errors)
+        emit_event(
+            "tool_call_invalid",
+            tool=call.name,
+            errors=errors,
+            step=session.step,
+        )
+        return _error_envelope(
+            call.name,
+            error,
+            invalid_arguments=errors,
+            error_type="invalid_arguments",
+        )
 
     effective_arguments = _effective_arguments(spec, call.arguments, project_dir)
     errors = validate_tool_arguments(spec, effective_arguments)
@@ -264,7 +282,12 @@ def execute_tool_call(
             errors=errors,
             step=session.step,
         )
-        return _error_envelope(call.name, error, invalid_arguments=errors)
+        return _error_envelope(
+            call.name,
+            error,
+            invalid_arguments=errors,
+            error_type="invalid_arguments",
+        )
 
     boundary_error = _path_boundary_error(effective_arguments, project_dir)
     if boundary_error:
@@ -413,7 +436,7 @@ def _parallelizable(
     if len(calls) < 2:
         return False
     for call in calls:
-        if call.parse_error:
+        if call.parse_error or call.validation_errors:
             return False
         spec = registry.get(call.name)
         if spec is None or not spec.read_only:

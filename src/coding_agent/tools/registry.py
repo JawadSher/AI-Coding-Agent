@@ -149,20 +149,27 @@ _JSON_TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
 }
 
 
-def validate_tool_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> list[str]:
-    """Validate arguments against a tool's JSON schema.
+def validate_schema_arguments(
+    schema: dict[str, Any], arguments: dict[str, Any]
+) -> list[str]:
+    """Validate arguments against a tool JSON schema.
 
     The schema subset used by this project is intentionally small (object,
     required keys, primitive types, enum, and ``additionalProperties``), which
     is enough to reject malformed LLM tool calls without pulling in a schema
-    dependency.
+    dependency. This is also used by the LLM client to validate arguments
+    against offered tool definitions before returning a normalized response.
     """
     if not isinstance(arguments, dict):
         return ["Tool arguments must be a JSON object."]
 
-    schema = spec.parameters or {}
+    schema = schema if isinstance(schema, dict) else {}
     properties: dict[str, Any] = schema.get("properties", {})
+    if not isinstance(properties, dict):
+        properties = {}
     required: list[str] = schema.get("required", [])
+    if not isinstance(required, list):
+        required = []
     errors: list[str] = []
 
     for name in required:
@@ -194,6 +201,11 @@ def validate_tool_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> list[s
             )
 
     return errors
+
+
+def validate_tool_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> list[str]:
+    """Validate arguments against a registered tool's JSON schema."""
+    return validate_schema_arguments(spec.parameters or {}, arguments)
 
 
 def normalize_tool_result(

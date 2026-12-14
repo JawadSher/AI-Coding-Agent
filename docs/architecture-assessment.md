@@ -114,9 +114,11 @@ State flow notes:
   `LLM_MAX_RETRIES=3` with exponential backoff; non-transient errors raise.
 - Model from `GROQ_MODEL` env (default `openai/gpt-oss-120b`); key required.
 
-Gaps vs Phase 2 spec: tool-call arguments are **not** validated against
-registry schemas before dispatch (only JSON-decoded in `agent_loop`);
-malformed tool calls degrade to `{}` arguments silently.
+Gaps vs Phase 2 spec (addressed in Phase 2): tool-call arguments are now
+parsed and validated against the offered/registered tool schemas inside
+`LLMClient.chat_with_tools` (via shared `tool_calls.py` helpers); malformed
+JSON, unknown/unoffered tools, and schema violations are returned as explicit
+validation metadata to the runtime instead of silently becoming `{}`.
 
 ## 6. Tool modules: input/output behavior (verified)
 

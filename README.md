@@ -329,6 +329,8 @@ Every call made through `REGISTRY.execute()` returns one normalized envelope:
 
 Unknown tools, malformed arguments, schema violations, handler exceptions, and oversized outputs are all converted into this shape instead of crashing the agent. `dispatch()` remains available for legacy raw callers.
 
+Native tool calling lives in `LLMClient.chat_with_tools()` ([llm.py](/D:/Coding-Agent/src/coding_agent/llm.py)). It sends Groq's OpenAI-compatible function definitions with `tool_choice="auto"` (verified against the Groq SDK and model docs for `openai/gpt-oss-120b`), accepts per-call model overrides (`model`, `temperature`, `max_tokens`), and returns a normalized response (`content`, `tool_calls`, `finish_reason`, `has_tool_calls`). Each tool call carries its `id`, `name`, parsed `arguments`, `raw_arguments`, and validation metadata. Malformed JSON, unknown or unoffered tools, and schema-invalid arguments are reported in-band rather than raised, and the client never executes tools or checks permissions — that remains the runtime's job.
+
 The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtime):
 
 - `agent_loop.py` — the LLM ↔ tool conversation loop, bounded by max steps and max tool calls per turn.

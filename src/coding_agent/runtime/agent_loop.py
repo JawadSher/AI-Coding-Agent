@@ -8,6 +8,7 @@ feeding normalized results back to the model.
 
 from __future__ import annotations
 
+import inspect
 import json
 import threading
 from dataclasses import dataclass, field
@@ -92,6 +93,18 @@ def _build_user_message(
     return "\n\n".join(parts)
 
 
+def _accepts_registry(llm: Any) -> bool:
+    """Return True if the LLM's chat_with_tools accepts ``registry=``."""
+    try:
+        parameters = inspect.signature(llm.chat_with_tools).parameters.values()
+    except TypeError, ValueError:
+        return False
+    return any(
+        parameter.name == "registry" or parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
+
+
 def _serialize_tool_message(envelope: dict[str, Any], max_chars: int) -> str:
     serialized = json.dumps(envelope, default=str)
     if max_chars > 0 and len(serialized) > max_chars:
@@ -174,7 +187,14 @@ def run_agent_loop(
             tools=len(tools),
         )
         try:
-            reply = llm.chat_with_tools(session.messages, tools)
+            if _accepts_registry(llm):
+                reply = llm.chat_with_tools(
+                    session.messages,
+                    tools,
+                    registry=registry,
+                )
+            else:
+                reply = llm.chat_with_tools(session.messages, tools)
         except Exception as exc:  # noqa: BLE001 - provider failures are recoverable
             error = _summarize_error(exc)
             emit_event("llm_error", step=step, error=error)

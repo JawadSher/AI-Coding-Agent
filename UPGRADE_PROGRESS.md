@@ -35,7 +35,7 @@
 | 2 | §2 First: Understand the Existing Project | done | Assessment complete: `docs/architecture-assessment.md` (structure, graph/nodes, state flow, LLM client, all tool modules, approval, safeguards, retry/tests, 14 weaknesses W1–W14 mapped to phases). Baseline: 61 tests passing. |
 | 3 | §3 Main Objective (dynamic tool-calling vision) | done | Implemented `runtime/` (`agent_loop.py`, `tool_executor.py`, `session.py`): the LLM proposes calls; the runtime validates names/arguments, enforces the project boundary and allow/ask/deny permissions, shows approvals with arguments/diffs/previews, executes authorized tools, returns normalized results, and loops with safeguards. Wired into LangGraph `agent_loop` with the curated 10-tool starter set; loop-applied changes route to validation, otherwise the classic proposal flow is the fallback. 90 tests passing. |
 | 4 | Phase 1 — Centralized Tool Registry | done | All 25 tools have unique names, descriptions, typed JSON schemas, handlers, permission categories, risk classifications, functional categories, and approval stages. Added duplicate/definition validation, schema argument validation, curated `STARTER_TOOL_NAMES` (10), category filtering (`openai_tools(categories=...)`), category-prefixed tool descriptions, and a category-grouped catalog for the LLM prompt. Normalized results now live in the registry (`normalize_tool_result`, `tool_error_result`, `truncate_tool_result`, `ToolRegistry.execute`) and contain unknown tools, malformed arguments, handler errors, and truncation. Shared path helpers remove the triplicated `_resolve_path` logic. 107 tests passing. |
-| 5 | Phase 2 — Native LLM Tool Calling | partial | `LLMClient.chat_with_tools` remains a thin provider wrapper. Malformed JSON, unknown tools, and schema-invalid arguments are now handled at the runtime boundary with structured results fed back to the model. Remaining gap: client-side schema validation/normalization if the spec requires it; validation is centralized in the runtime by design. |
+| 5 | Phase 2 — Native LLM Tool Calling | done | `LLMClient.chat_with_tools` sends Groq/OpenAI-compatible function definitions with `tool_choice="auto"` and supports model configuration overrides (`model`, `temperature`, `max_tokens`). It parses tool calls into `{id, name, arguments(dict), raw_arguments, parse_error, validation_errors, valid, error_type}`, validates malformed JSON, unknown/unoffered tools, and arguments against offered/registered schemas, and returns a normalized `{content, tool_calls, finish_reason, has_tool_calls}` response without executing tools or checking permissions. `chat` and `structured_chat` are preserved. 123 tests passing. |
 | 6 | Phase 3 — Dynamic Agent Execution Loop | done | Dedicated `runtime/agent_loop.py`, `tool_executor.py`, `session.py` with the full lifecycle. Writes/commands go through permissions; denials are structured. Safeguards: max steps, max tool calls per turn, repeated-call/doom-loop detection, read-only timeout, cancellation hook, output-size limits, parallel read-only calls. Wired into the graph (`agent_loop` → `validate_changes` when changes were applied, else `propose_solution`). 90 tests passing. |
 | 7 | Phase 4 — Permission and Approval Engine | partial | `src/coding_agent/permissions.py` exists (allow/ask/deny, ask/auto/readonly modes, dangerous-command denylist, typed DELETE confirmations, session allowlist field). Gaps vs spec: no structured denial result returned to the LLM, no `.env`/secret-file read denial, no protected-path rules, approval UI lacks full argument display, no saved-rules persistence. |
 | 8 | Phase 5 — Project Context Engineering | partial | `src/coding_agent/context.py` exists (AGENTS.md/CLAUDE.md/README instructions, `@mentions`, token-budget truncation). Gaps vs spec: no language/framework/package-manager detection, no Git status in context, no conversation-history management, no compaction/summarization of older interactions. |
@@ -161,3 +161,38 @@ foundations; close the listed gaps.
   (90 prior + 17 new). `compileall` clean.
 - **Next step: Phase 2 — Native LLM Tool Calling** (client-side
   schema/normalization review and provider-format verification).
+
+### 2026-12-14 — Step 5 (Phase 2) completed
+
+- Verified the tool-calling contract against the installed Groq SDK (1.7.0)
+  and Groq documentation: `openai/gpt-oss-120b` supports local tool calling
+  (no parallel tool use), using OpenAI-compatible function definitions
+  (`tools=[{"type": "function", "function": {...}}]`), `tool_choice="auto"`,
+  and JSON-string `function.arguments` in responses.
+- Upgraded `LLMClient.chat_with_tools`:
+  - Accepts conversation messages, tool definitions, and model configuration
+    (`model` override plus `temperature`/`max_tokens`/`tool_choice`), while
+    preserving `chat` (streaming/non-streaming) and `structured_chat`.
+  - Sends tool definitions only when the list is non-empty, using the verified
+    provider format.
+  - Parses each tool call into the tool-call ID, name, parsed arguments dict,
+    raw JSON text, and validation metadata (`parse_error`,
+    `validation_errors`, `valid`, `error_type`).
+  - Validates malformed/non-object JSON, missing/unknown/unoffered tool names,
+    and schema violations in-band without raising.
+  - Returns a normalized response: `content`, `tool_calls`, `finish_reason`,
+    `has_tool_calls`.
+  - Never executes tools or checks permissions.
+- Extracted shared parsing helpers into `src/coding_agent/tool_calls.py`
+  (`parse_tool_arguments`, `normalize_raw_arguments`) and generalized
+  registry schema validation (`validate_schema_arguments`).
+- Updated the runtime to consume the normalized client shape, honor client
+  validation errors without executing invalid calls, pass the registry into
+  the LLM client when supported, and keep re-validating at execution time.
+- Added `tests/test_llm_tools.py` (11 tests) plus runtime integration tests
+  for normalized calls, client validation errors, and stub clients without a
+  `registry` keyword; 123 tests passing. `compileall` clean.
+- Updated `README.md` and the Phase 2 note in
+  `docs/architecture-assessment.md`.
+- **Next step: close Phase 4 gaps** (structured denials, secret-file/
+  protected-path rules, fuller approval display; see row 7).
