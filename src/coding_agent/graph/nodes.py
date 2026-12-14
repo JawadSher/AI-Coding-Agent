@@ -13,9 +13,10 @@ from ..events import emit_event, reset_events
 from ..llm import LLMClient
 from ..permissions import ASK, DENY, PermissionPolicy
 from ..response_log import reset_response_log
+from ..runtime.agent_loop import run_agent_loop
 from ..state import AgentState
 from ..tools import edit_ops, file_ops, project, terminal, web
-from ..tools.registry import REGISTRY
+from ..tools.registry import REGISTRY, STARTER_TOOL_NAMES
 
 
 def append_task_summary(state: AgentState, summary: str) -> None:
@@ -419,36 +420,19 @@ def research_problem(state: AgentState) -> AgentState:
 
 
 def agent_loop(state: AgentState) -> AgentState:
-    """Bounded LLM tool-loop: the model explores with read-only tools itself.
+    """Delegate to the dynamic runtime: LLM proposes calls, runtime enforces rules.
 
-    Runs only when enabled and the permission mode allows reads. Any failure
-    (no native tool-calling, provider error) falls back to the classic
-    propose flow with whatever findings were gathered so far.
+    The curated starter tools (reads, targeted edits, tests, and commands) are
+    offered to the model. Every call is schema-validated, classified by the
+    permission policy (allow / ask / deny), and executed by the runtime. If the
+    loop makes no file changes, the classic proposal flow remains the fallback.
     """
     if not AGENT_LOOP_ENABLED:
         state.execution_status = "agent_loop_skipped"
         return state
 
     project_dir = state.project_directory or str(Path.cwd())
-    tools = REGISTRY.openai_tools(read_only_only=True)
-    system_prompt = (
-        "You are a senior AI coding agent exploring a project. "
-        "Use the read-only tools to inspect only the files relevant to the request. "
-        "When you have enough information, reply with a concise summary of findings "
-        "(relevant files, root cause candidates, exact locations). Do not propose edits yet."
-    )
-    messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_prompt},
-        {
-            "role": "user",
-            "content": (
-                f"Request: {state.user_request}\n"
-                f"Project: {project_dir}\n"
-                f"Task summary: {state.task_summary or 'No prior steps.'}\n"
-                f"Root cause so far: {state.root_cause or 'not identified'}"
-            ),
-        },
-    ]
+    tools = REGISTRY.openai_tools(names=STARTER_TOOL_NAMES)
 
     try:
         llm = LLMClient()
@@ -456,66 +440,81 @@ def agent_loop(state: AgentState) -> AgentState:
         state.execution_status = f"agent_loop_failed: {summarize_llm_error(exc)}"
         return state
 
-    findings = ""
-    for step in range(1, AGENT_LOOP_MAX_STEPS + 1):
-        state.agent_steps = step
-        try:
-            reply = llm.chat_with_tools(messages, tools)
-        except Exception as exc:  # noqa: BLE001
-            emit_event("agent_loop_error", error=summarize_llm_error(exc), step=step)
-            break
-        tool_calls = reply.get("tool_calls") or []
-        if not tool_calls:
-            findings = str(reply.get("content", "")).strip()
-            break
-        messages.append(
-            {
-                "role": "assistant",
-                "content": reply.get("content", ""),
-                "tool_calls": [
-                    {
-                        "id": call.get("id", ""),
-                        "type": "function",
-                        "function": {
-                            "name": call.get("name", ""),
-                            "arguments": call.get("arguments", "{}"),
-                        },
-                    }
-                    for call in tool_calls
-                ],
-            }
+    policy = _policy(state)
+    if state.approval_status == "rejected" and policy.mode != "readonly":
+        policy = PermissionPolicy(
+            mode="readonly", session_allowlist=set(policy.session_allowlist)
         )
-        for call in tool_calls:
-            name = str(call.get("name", ""))
-            try:
-                arguments = json.loads(call.get("arguments") or "{}")
-            except json.JSONDecodeError:
-                arguments = {}
-            if not isinstance(arguments, dict):
-                arguments = {}
-            emit_event("tool_call", tool=name, arguments=arguments, step=step)
-            result = REGISTRY.dispatch(name, arguments, base=project_dir)
-            emit_event(
-                "tool_result",
-                tool=name,
-                success=bool(result.get("success", result.get("error") is None)),
-                step=step,
-            )
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call.get("id", ""),
-                    "content": json.dumps(result, default=str)[:8000],
-                }
-            )
 
-    if findings:
-        state.agent_findings = findings
+    result = run_agent_loop(
+        llm=llm,
+        tools=tools,
+        registry=REGISTRY,
+        policy=policy,
+        project_dir=project_dir,
+        user_request=state.user_request,
+        task_summary=state.task_summary,
+        root_cause=state.root_cause,
+        project_instructions=state.project_instructions,
+        target_file=state.current_file
+        or state.dependency_info.get("target_file"),
+        max_steps=AGENT_LOOP_MAX_STEPS,
+    )
+
+    state.agent_steps = result.steps
+    if result.findings:
+        state.agent_findings = result.findings
         append_task_summary(
-            state, f"Agent tool-loop gathered findings: {findings[:200]}"
+            state, f"Agent tool-loop gathered findings: {result.findings[:200]}"
         )
-        emit_event("agent_loop_complete", steps=state.agent_steps)
-    state.execution_status = "agent_loop_complete"
+    for path in result.modified_files:
+        if path not in state.modified_files:
+            state.modified_files.append(path)
+    for path in result.deleted_paths:
+        if path not in state.deleted_paths:
+            state.deleted_paths.append(path)
+    if result.modified_files or result.deleted_paths:
+        append_task_summary(
+            state,
+            "Agent loop applied changes: "
+            f"{len(result.modified_files)} modified, "
+            f"{len(result.deleted_paths)} deleted file/path(s).",
+        )
+    if result.denials:
+        append_task_summary(
+            state,
+            f"Agent loop had {len(result.denials)} denied/rejected tool call(s).",
+        )
+
+    if result.status == "llm_error":
+        emit_event("agent_loop_error", error=result.error, step=result.steps)
+        state.execution_status = "agent_loop_complete"
+    elif result.status == "max_steps":
+        state.execution_status = "agent_loop_limit"
+        append_task_summary(
+            state,
+            "Agent loop reached its step limit; falling back to the planning flow.",
+        )
+    elif result.status == "doom_loop":
+        state.execution_status = "agent_loop_doom_loop"
+        append_task_summary(
+            state,
+            "Agent loop stopped repeated tool calls; falling back to the planning flow.",
+        )
+    elif result.status == "cancelled":
+        state.execution_status = "agent_loop_cancelled"
+    else:
+        state.execution_status = "agent_loop_complete"
+
+    emit_event(
+        "agent_loop_complete",
+        status=result.status,
+        steps=result.steps,
+        tool_calls=result.tool_calls,
+        modified_files=list(result.modified_files),
+        deleted_paths=list(result.deleted_paths),
+        denials=list(result.denials),
+    )
     return state
 
 

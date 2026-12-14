@@ -33,10 +33,10 @@
 |---|---|---|---|
 | 1 | §1 Your Role | done | Role/context only; no code. |
 | 2 | §2 First: Understand the Existing Project | done | Assessment complete: `docs/architecture-assessment.md` (structure, graph/nodes, state flow, LLM client, all tool modules, approval, safeguards, retry/tests, 14 weaknesses W1–W14 mapped to phases). Baseline: 61 tests passing. |
-| 3 | §3 Main Objective (dynamic tool-calling vision) | pending | Vision statement; realized by Phases 1–3. |
-| 4 | Phase 1 — Centralized Tool Registry | partial | `src/coding_agent/tools/registry.py` exists (25 tools, schemas, risk, dispatch). Gaps vs spec: no per-tool argument validation against schema, no result normalization envelope, no tool categories, LLM currently exposed to all read-only tools instead of the curated 10-tool starter set. |
-| 5 | Phase 2 — Native LLM Tool Calling | partial | `LLMClient.chat_with_tools` exists in `src/coding_agent/llm.py` with retry. Gaps: no argument validation against registry schemas, no malformed-tool-call handling beyond JSON fallback in the loop node. |
-| 6 | Phase 3 — Dynamic Agent Execution Loop | partial | Bounded loop exists as `agent_loop` node in `src/coding_agent/graph/nodes.py` (max 8 steps, read-only tools, graceful fallback). Gaps vs spec: no dedicated `runtime/` package (`agent_loop.py`/`tool_executor.py`/`session.py`), no max-tool-calls-per-turn, no doom-loop/repeated-call detection, no parallel execution, no cancellation, loop cannot yet perform write operations through permissions. |
+| 3 | §3 Main Objective (dynamic tool-calling vision) | done | Implemented `runtime/` (`agent_loop.py`, `tool_executor.py`, `session.py`): the LLM proposes calls; the runtime validates names/arguments, enforces the project boundary and allow/ask/deny permissions, shows approvals with arguments/diffs/previews, executes authorized tools, returns normalized results, and loops with safeguards. Wired into LangGraph `agent_loop` with the curated 10-tool starter set; loop-applied changes route to validation, otherwise the classic proposal flow is the fallback. 90 tests passing. |
+| 4 | Phase 1 — Centralized Tool Registry | partial | Registry still holds 25 tools. Added schema argument validation (`validate_tool_arguments`, enforced in `dispatch`), curated `STARTER_TOOL_NAMES` (10) with `openai_tools(names=...)`, and runtime result normalization. Remaining gaps: per-tool categories / category-based grouping (req. 10); envelope lives in the runtime rather than the registry itself. |
+| 5 | Phase 2 — Native LLM Tool Calling | partial | `LLMClient.chat_with_tools` remains a thin provider wrapper. Malformed JSON, unknown tools, and schema-invalid arguments are now handled at the runtime boundary with structured results fed back to the model. Remaining gap: client-side schema validation/normalization if the spec requires it; validation is centralized in the runtime by design. |
+| 6 | Phase 3 — Dynamic Agent Execution Loop | done | Dedicated `runtime/agent_loop.py`, `tool_executor.py`, `session.py` with the full lifecycle. Writes/commands go through permissions; denials are structured. Safeguards: max steps, max tool calls per turn, repeated-call/doom-loop detection, read-only timeout, cancellation hook, output-size limits, parallel read-only calls. Wired into the graph (`agent_loop` → `validate_changes` when changes were applied, else `propose_solution`). 90 tests passing. |
 | 7 | Phase 4 — Permission and Approval Engine | partial | `src/coding_agent/permissions.py` exists (allow/ask/deny, ask/auto/readonly modes, dangerous-command denylist, typed DELETE confirmations, session allowlist field). Gaps vs spec: no structured denial result returned to the LLM, no `.env`/secret-file read denial, no protected-path rules, approval UI lacks full argument display, no saved-rules persistence. |
 | 8 | Phase 5 — Project Context Engineering | partial | `src/coding_agent/context.py` exists (AGENTS.md/CLAUDE.md/README instructions, `@mentions`, token-budget truncation). Gaps vs spec: no language/framework/package-manager detection, no Git status in context, no conversation-history management, no compaction/summarization of older interactions. |
 | 9 | Phase 6 — Agent Modes (Build/Plan/Explore/Review) | pending | Not implemented. Permission modes (ask/auto/readonly) exist but are not agent modes; no per-mode tool filtering. |
@@ -87,3 +87,39 @@ foundations; close the listed gaps.
 - Baseline re-confirmed: 61 tests passing. No production code changed.
 - **Next step: §3 / Phase 1 — Centralized Tool Registry hardening**
   (categories + curated starter set, schema validation, result envelope).
+
+### 2026-12-14 — Step 3 (§3 Main Objective) completed
+
+- Implemented the dynamic tool-calling runtime:
+  - `src/coding_agent/runtime/agent_loop.py` — bounded LLM ↔ tool
+    conversation loop; handles normal answers, one/multiple tool calls,
+    max calls/turn, repeated-call/doom-loop detection, cancellation, and
+    output-size limits.
+  - `src/coding_agent/runtime/tool_executor.py` — parses/validates tool
+    names and JSON arguments against registry schemas, enforces the project
+    path boundary, classifies calls through the permission engine, shows
+    approvals (tool, arguments, diff, deletion preview), executes authorized
+    tools, and returns a normalized result envelope.
+  - `src/coding_agent/runtime/session.py` — per-run conversation, counters,
+    repeated-call signatures, and modified/deleted tracking.
+- Hardened the registry: `validate_tool_arguments`, `STARTER_TOOL_NAMES`
+  (curated 10), `openai_tools(names=...)`, and validation inside `dispatch`.
+- Permission prompts now show the tool description, full arguments, and a
+  diff for file writes. Path arguments resolving outside the project are
+  denied before execution, and command tools default to the project working
+  directory.
+- Wired `nodes.agent_loop` to the runtime. Non-error requests now enter the
+  dynamic loop; loop-applied changes route to `validate_changes`, otherwise
+  `propose_solution` remains the fallback. LLM/provider failures still fall
+  back safely.
+- Added `tests/test_runtime.py` (29 tests) covering schema validation,
+  argument parsing, executor permissions, path-traversal denial, read/write
+  approvals, parallel read calls, multiple calls, max steps, repeated-call
+  detection, output truncation, cancellation, and provider errors.
+- Updated `README.md` and `.env.example` for the runtime, starter set,
+  safeguards, and optional tuning variables.
+- Tests: `uv run python -m unittest discover -s tests` → **90 passing**
+  (61 existing + 29 new). `compileall` clean.
+- **Next step: close remaining Phase 1 gaps** (tool categories /
+  category-based grouping, registry-level result envelope), then Phase 2
+  client-side validation if still required.

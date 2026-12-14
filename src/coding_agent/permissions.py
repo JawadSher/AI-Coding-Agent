@@ -125,17 +125,30 @@ class PermissionPolicy:
         reason: str,
         preview: dict[str, Any] | None = None,
         project_dir: str | Path | None = None,
+        description: str = "",
+        arguments: dict[str, Any] | None = None,
+        diff: str = "",
     ) -> bool:
         """Ask the user to approve one side-effecting stage.
 
         Deletions use strength-scaled typed confirmation; everything else
-        uses yes/no. Returns True only on explicit approval.
+        uses yes/no. Returns True only on explicit approval. ``arguments``,
+        ``description``, and ``diff`` are optional extras used by the dynamic
+        tool runtime so the user can see exactly what a tool call will do.
         """
         print(f"\nStage: {stage}")
         print(f"    Action: {operation}")
         print(f"    Path: {path}")
+        if description:
+            print(f"    Tool: {description}")
+        if arguments:
+            print("    Arguments:")
+            for key, value in arguments.items():
+                print(f"      {key}: {_preview_value(value)}")
         if reason:
             print(f"    LLM reason: {reason}")
+        if diff:
+            print(f"\nProposed diff:\n{diff}")
 
         if preview is not None:
             self._print_deletion_preview(preview)
@@ -193,6 +206,15 @@ class PermissionPolicy:
         if working_directory:
             print(f"    Working directory: {working_directory}")
         return self._ask_yes_no("\nApprove this command? (yes/no): ")
+
+
+def _preview_value(value: Any, limit: int = 400) -> str:
+    """Render one tool argument for the approval prompt without flooding it."""
+    if isinstance(value, str):
+        text = value.replace("\n", "\\n")
+        return text if len(text) <= limit else text[: limit - 3] + "..."
+    rendered = repr(value)
+    return rendered if len(rendered) <= limit else rendered[: limit - 3] + "..."
 
 
 def _format_bytes(total: int) -> str:

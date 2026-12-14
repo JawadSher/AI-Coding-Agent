@@ -26,7 +26,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 3. Traces reported errors and searches for root causes.
 4. Reads the complete target file, including other defects in the same file.
 5. Optionally performs focused Tavily web research.
-6. Runs a bounded agent tool-loop: the LLM explores with read-only tools itself (configurable, falls back to the classic flow on any failure).
+6. Runs the dynamic tool-calling runtime: the LLM proposes tool calls, the runtime validates arguments, applies permissions/approvals, executes authorized tools, and feeds results back until the model finishes or a safeguard stops the loop. If no changes were made it falls back to the classic proposal flow.
 7. Streams a proposed solution to the terminal and `response.md`.
 8. Requests one run-level modification approval.
 9. Applies structured, targeted edits with syntax validation and backups.
@@ -47,7 +47,8 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - One-time human approval per run
 - Centralized permission policy (`ask` / `auto` / `readonly` modes, dangerous-command denylist, session allowlist)
 - Tool registry with JSON schemas and risk levels for all 25 tools
-- Bounded LLM tool-loop for read-only exploration with graceful fallback
+- Dynamic LLM tool-loop with schema validation, permission gating, and a curated 10-tool starter set
+- Runtime safeguards: step/call limits, repeated-call and doom-loop detection, output truncation, and parallel read-only calls
 - Project instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`) and `@file` mentions in context
 - Token-budgeted context assembly
 - Automatic investigation of the complete target file
@@ -94,7 +95,8 @@ flowchart TD
     E -->|Yes| F[Tavily Research]
     E -->|No| G[Agent Tool-Loop]
     F --> G
-    G --> H[Propose Solution]
+    G -->|Changes applied| L[Validate Changes]
+    G -->|No changes| H[Propose Solution]
     H --> I[Run-Level Approval]
     I -->|Approved| J[Apply Targeted Changes]
     I -->|Rejected| K[Final Report]
@@ -146,6 +148,10 @@ coding-agent/
 │       ├── permissions.py
 │       ├── state.py
 │       ├── response_log.py
+│       ├── runtime/
+│       │   ├── agent_loop.py
+│       │   ├── session.py
+│       │   └── tool_executor.py
 │       ├── graph/
 │       │   ├── builder.py
 │       │   ├── edges.py
@@ -309,11 +315,17 @@ Every side-effecting stage is classified by a central permission policy ([permis
 
 Set the mode with `CODING_AGENT_PERMISSION_MODE` in `.env`. Dangerous shell commands (`rm -rf`, `curl | bash`, `shutdown`, fork bombs, etc.) are denied in every mode. Deletions always require typed confirmation regardless of mode (see below). Tools the user has allowed once can be added to the session allowlist so they are not prompted again.
 
-### Tool Registry and Agent Tool-Loop
+### Tool Registry and Dynamic Agent Runtime
 
-All 25 tools are registered in [registry.py](/D:/Coding-Agent/src/coding_agent/tools/registry.py) with a JSON schema, a risk level (`read` / `write` / `execute` / `destructive`), and an approval stage. The registry powers native LLM tool-calling, permission classification, and dispatch — adding a tool is a one-line registration.
+All 25 tools are registered in [registry.py](/D:/Coding-Agent/src/coding_agent/tools/registry.py) with a JSON schema, a risk level (`read` / `write` / `execute` / `destructive`), and an approval stage. The registry powers native LLM tool-calling, argument validation, permission classification, and dispatch — adding a tool is a one-line registration.
 
-After research, a bounded agent tool-loop lets the LLM explore the project itself using read-only tools (up to 8 steps). Its findings feed the proposal step. Any failure (provider without tool-calling, network error) falls back gracefully to the classic flow. Disable it with `CODING_AGENT_AGENT_LOOP=0`.
+The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtime):
+
+- `agent_loop.py` — the LLM ↔ tool conversation loop, bounded by max steps and max tool calls per turn.
+- `tool_executor.py` — validates each tool name/arguments, enforces the project path boundary, classifies the call with the permission engine, requests approval when needed, executes authorized tools, and normalizes every result into a consistent envelope.
+- `session.py` — per-run conversation, counters, repeated-call detection, and change tracking.
+
+The model is offered a curated 10-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `create_file`, `replace_text`, `run_tests`, `run_command`). Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation; otherwise it falls back to the classic proposal/approval flow. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
 
 ### Context Management
 
@@ -410,7 +422,8 @@ Then enter:
 The agent is designed with the following constraints:
 
 - Filesystem operations are restricted to the approved project scope.
-- Path traversal outside the project is rejected.
+- Path traversal outside the project is rejected, including for tool calls proposed by the LLM.
+- Every LLM tool call is schema-validated and classified by the permission engine before execution; denied or rejected calls are returned as structured results, never executed.
 - Source and web content are treated as untrusted.
 - API secrets are loaded only from environment variables.
 - API keys are never written into generated files or committed logs.
@@ -447,6 +460,10 @@ uv run black src main.py tests
 ---
 
 ## Available Tools
+
+### Dynamic Loop Starter Set
+
+Exposed to the LLM in the dynamic runtime: `list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `create_file`, `replace_text`, `run_tests`, `run_command`.
 
 ### Project Exploration
 

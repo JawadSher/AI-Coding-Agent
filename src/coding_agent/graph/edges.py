@@ -14,11 +14,11 @@ def route_after_analyze(state: AgentState) -> str:
 
 
 def route_after_inspect(state: AgentState) -> str:
-    """Route project inspection toward error analysis or direct solution proposal."""
+    """Route project inspection toward error analysis or the dynamic tool loop."""
     category = state.dependency_info.get("input_category", "request")
     if category == "error":
         return "investigate_error"
-    return "propose_solution"
+    return "agent_loop"
 
 
 def route_after_user_input(state: AgentState) -> str:
@@ -41,9 +41,11 @@ def route_after_research(state: AgentState) -> str:
 
 
 def route_after_agent_loop(state: AgentState) -> str:
-    """Route after the agent tool-loop — propose, or finish on failure."""
+    """Route after the dynamic loop: verify applied changes or fall back to planning."""
     if state.execution_status.startswith("agent_loop_failed"):
         return "final_report"
+    if state.modified_files or state.deleted_paths:
+        return "validate_changes"
     return "propose_solution"
 
 

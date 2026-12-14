@@ -1,0 +1,621 @@
+"""Tests for the dynamic tool-calling runtime."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from coding_agent.permissions import PermissionPolicy
+from coding_agent.runtime import (
+    AgentSession,
+    ToolCall,
+    execute_tool_call,
+    execute_tool_calls,
+    parse_tool_call,
+    parse_tool_arguments,
+    run_agent_loop,
+)
+from coding_agent.tools.registry import (
+    REGISTRY,
+    STARTER_TOOL_NAMES,
+    validate_tool_arguments,
+)
+
+
+class _ScriptedLLM:
+    """Scripted stand-in for LLMClient.chat_with_tools."""
+
+    def __init__(self, replies: list[object]) -> None:
+        self.replies = list(replies)
+        self.requests: list[list[dict]] = []
+        self.tools: list[dict] | None = None
+
+    def chat_with_tools(self, messages, tools, **kwargs):
+        self.requests.append(list(messages))
+        self.tools = tools
+        if not self.replies:
+            raise RuntimeError("no scripted reply")
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def _policy(mode: str = "auto", answer: str = "yes") -> PermissionPolicy:
+    return PermissionPolicy(mode=mode, input_fn=lambda prompt: answer)
+
+
+def _run_loop(
+    replies: list[object],
+    project_dir: str,
+    *,
+    policy: PermissionPolicy | None = None,
+    session: AgentSession | None = None,
+    **kwargs,
+):
+    llm = _ScriptedLLM(replies)
+    result = run_agent_loop(
+        llm=llm,
+        tools=REGISTRY.openai_tools(names=STARTER_TOOL_NAMES),
+        registry=REGISTRY,
+        policy=policy or _policy(),
+        project_dir=project_dir,
+        user_request="fix app.py",
+        session=session,
+        **kwargs,
+    )
+    return result, llm
+
+
+class RegistryValidationTests(unittest.TestCase):
+    def test_starter_tool_set_is_curated(self) -> None:
+        tools = REGISTRY.openai_tools(names=STARTER_TOOL_NAMES)
+        names = [tool["function"]["name"] for tool in tools]
+        self.assertEqual(names, list(STARTER_TOOL_NAMES))
+        self.assertEqual(len(names), 10)
+        self.assertIn("read_file", names)
+        self.assertIn("create_file", names)
+        self.assertIn("run_tests", names)
+        self.assertNotIn("delete_path", names)
+        self.assertNotIn("replace_lines", names)
+
+    def test_validate_arguments_reports_schema_violations(self) -> None:
+        spec = REGISTRY.get("read_file")
+        self.assertIsNotNone(spec)
+        self.assertEqual(
+            validate_tool_arguments(spec, {}),
+            ["Missing required argument: path"],
+        )
+        self.assertTrue(validate_tool_arguments(spec, {"path": 123}))
+        self.assertTrue(validate_tool_arguments(spec, {"path": "a.py", "extra": 1}))
+        self.assertEqual(validate_tool_arguments(spec, {"path": "a.py"}), [])
+
+    def test_dispatch_rejects_invalid_arguments(self) -> None:
+        result = REGISTRY.dispatch("read_file", {})
+        self.assertFalse(result["success"])
+        self.assertIn("Invalid arguments", result["error"])
+        self.assertIn("invalid_arguments", result)
+
+
+class ToolCallParsingTests(unittest.TestCase):
+    def test_valid_json_arguments(self) -> None:
+        arguments, error = parse_tool_arguments('{"path": "app.py"}')
+        self.assertIsNone(error)
+        self.assertEqual(arguments, {"path": "app.py"})
+
+    def test_malformed_json_arguments(self) -> None:
+        arguments, error = parse_tool_arguments("{not json")
+        self.assertEqual(arguments, {})
+        self.assertIn("Malformed JSON", error)
+
+    def test_non_object_arguments(self) -> None:
+        arguments, error = parse_tool_arguments("[1, 2]")
+        self.assertEqual(arguments, {})
+        self.assertIn("JSON object", error)
+
+    def test_parse_tool_call_generates_missing_id(self) -> None:
+        call = parse_tool_call(
+            {"name": "read_file", "arguments": '{"path": "a.py"}'}, 2
+        )
+        self.assertEqual(call.id, "call_2")
+        self.assertEqual(call.arguments, {"path": "a.py"})
+        self.assertIsNone(call.parse_error)
+
+
+class ToolExecutorTests(unittest.TestCase):
+    def test_read_tool_returns_normalized_result(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(id="1", name="read_file", arguments={"path": "app.py"})
+
+            result = execute_tool_call(
+                call,
+                registry=REGISTRY,
+                policy=_policy(),
+                project_dir=temp_dir,
+                session=session,
+            )
+
+            self.assertTrue(result["success"])
+            self.assertEqual(result["tool"], "read_file")
+            self.assertIn("VALUE = 1", result["result"]["content"])
+            self.assertIsNone(result["error"])
+
+    def test_unknown_tool_returns_structured_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(id="1", name="no_such_tool", arguments={})
+            result = execute_tool_call(
+                call,
+                registry=REGISTRY,
+                policy=_policy(),
+                project_dir=temp_dir,
+                session=session,
+            )
+            self.assertFalse(result["success"])
+            self.assertIn("Unknown tool", result["error"])
+
+    def test_readonly_mode_denies_write(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(
+                id="1",
+                name="create_file",
+                arguments={"path": "new.txt", "content": "hello\n"},
+            )
+            result = execute_tool_call(
+                call,
+                registry=REGISTRY,
+                policy=_policy("readonly"),
+                project_dir=temp_dir,
+                session=session,
+            )
+            self.assertFalse(result["success"])
+            self.assertTrue(result.get("denied"))
+            self.assertFalse(Path(temp_dir, "new.txt").exists())
+
+    def test_ask_mode_rejected_write_is_not_executed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(
+                id="1",
+                name="create_file",
+                arguments={"path": "new.txt", "content": "hello\n"},
+            )
+            result = execute_tool_call(
+                call,
+                registry=REGISTRY,
+                policy=_policy("ask", "no"),
+                project_dir=temp_dir,
+                session=session,
+            )
+            self.assertFalse(result["success"])
+            self.assertTrue(result.get("denied"))
+            self.assertFalse(result.get("approved"))
+            self.assertFalse(Path(temp_dir, "new.txt").exists())
+            self.assertTrue(session.denials)
+
+    def test_ask_mode_approved_write_executes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(
+                id="1",
+                name="create_file",
+                arguments={"path": "new.txt", "content": "hello\n"},
+            )
+            result = execute_tool_call(
+                call,
+                registry=REGISTRY,
+                policy=_policy("ask", "yes"),
+                project_dir=temp_dir,
+                session=session,
+            )
+            self.assertTrue(result["success"])
+            self.assertTrue(Path(temp_dir, "new.txt").is_file())
+            self.assertIn("new.txt", session.modified_files)
+
+    def test_path_outside_project_is_denied(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temp_dir,
+            tempfile.TemporaryDirectory() as outside_dir,
+        ):
+            outside = Path(outside_dir, "secret.txt")
+            outside.write_text("TOP SECRET\n", encoding="utf-8")
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(
+                id="1",
+                name="read_file",
+                arguments={"path": str(outside)},
+            )
+            result = execute_tool_call(
+                call,
+                registry=REGISTRY,
+                policy=_policy(),
+                project_dir=temp_dir,
+                session=session,
+            )
+            self.assertFalse(result["success"])
+            self.assertTrue(result.get("denied"))
+            self.assertIn("outside", result["error"])
+            self.assertIn("outside project boundary", session.denials[0])
+
+    def test_path_traversal_is_denied(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(
+                id="1",
+                name="read_file",
+                arguments={"path": "../../etc/passwd"},
+            )
+            result = execute_tool_call(
+                call,
+                registry=REGISTRY,
+                policy=_policy(),
+                project_dir=temp_dir,
+                session=session,
+            )
+            self.assertFalse(result["success"])
+            self.assertTrue(result.get("denied"))
+
+    def test_command_defaults_to_project_working_directory(self) -> None:
+        class _CompletedProcess:
+            stdout = "hi\n"
+            stderr = ""
+            returncode = 0
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(
+                id="1",
+                name="run_command",
+                arguments={"command": "echo hi"},
+            )
+            with patch(
+                "coding_agent.tools.terminal.subprocess.run",
+                return_value=_CompletedProcess(),
+            ) as runner:
+                result = execute_tool_call(
+                    call,
+                    registry=REGISTRY,
+                    policy=_policy("auto"),
+                    project_dir=temp_dir,
+                    session=session,
+                )
+            self.assertTrue(result["success"])
+            runner.assert_called_once()
+            self.assertEqual(
+                Path(runner.call_args.kwargs["cwd"]).resolve(),
+                Path(temp_dir).resolve(),
+            )
+
+    def test_dangerous_command_is_denied_before_execution(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir)
+            call = ToolCall(
+                id="1",
+                name="run_command",
+                arguments={"command": "rm -rf /"},
+            )
+            with patch("coding_agent.tools.terminal.subprocess.run") as runner:
+                result = execute_tool_call(
+                    call,
+                    registry=REGISTRY,
+                    policy=_policy("auto"),
+                    project_dir=temp_dir,
+                    session=session,
+                )
+            self.assertFalse(result["success"])
+            self.assertTrue(result.get("denied"))
+            runner.assert_not_called()
+
+    def test_multiple_read_calls_execute_in_parallel_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "a.py").write_text("A = 1\n", encoding="utf-8")
+            Path(temp_dir, "b.py").write_text("B = 2\n", encoding="utf-8")
+            session = AgentSession(project_dir=temp_dir)
+            calls = [
+                ToolCall(id="1", name="read_file", arguments={"path": "a.py"}),
+                ToolCall(id="2", name="read_file", arguments={"path": "b.py"}),
+            ]
+            results = execute_tool_calls(
+                calls,
+                registry=REGISTRY,
+                policy=_policy(),
+                project_dir=temp_dir,
+                session=session,
+            )
+            self.assertEqual([result["success"] for result in results], [True, True])
+            self.assertIn("A = 1", results[0]["result"]["content"])
+            self.assertIn("B = 2", results[1]["result"]["content"])
+
+
+class AgentLoopRuntimeTests(unittest.TestCase):
+    def test_loop_completes_without_tool_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, llm = _run_loop(
+                [{"content": "Nothing to explore.", "tool_calls": []}],
+                temp_dir,
+            )
+            self.assertEqual(result.status, "complete")
+            self.assertTrue(result.completed)
+            self.assertEqual(result.findings, "Nothing to explore.")
+            self.assertEqual(result.steps, 1)
+            self.assertEqual(len(llm.requests), 1)
+
+    def test_loop_executes_read_tool_then_final(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "app.py").write_text(
+                "def broken():\n    1 / 0\n", encoding="utf-8"
+            )
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": "app.py"}),
+                            }
+                        ],
+                    },
+                    {"content": "Found the bug in app.py.", "tool_calls": []},
+                ],
+                temp_dir,
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.status, "complete")
+            self.assertEqual(result.steps, 2)
+            self.assertEqual(result.tool_calls, 1)
+            self.assertEqual(result.findings, "Found the bug in app.py.")
+            tool_messages = [
+                message for message in llm.requests[1] if message["role"] == "tool"
+            ]
+            self.assertEqual(len(tool_messages), 1)
+            self.assertIn("1 / 0", tool_messages[0]["content"])
+
+    def test_loop_handles_multiple_tool_calls_in_one_turn(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "a.py").write_text("A = 1\n", encoding="utf-8")
+            Path(temp_dir, "b.py").write_text("B = 2\n", encoding="utf-8")
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": "a.py"}),
+                            },
+                            {
+                                "id": "call-2",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": "b.py"}),
+                            },
+                        ],
+                    },
+                    {"content": "Both files inspected.", "tool_calls": []},
+                ],
+                temp_dir,
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.tool_calls, 2)
+            tool_messages = [
+                message for message in llm.requests[1] if message["role"] == "tool"
+            ]
+            self.assertEqual(len(tool_messages), 2)
+            self.assertIn("A = 1", tool_messages[0]["content"])
+            self.assertIn("B = 2", tool_messages[1]["content"])
+
+    def test_loop_returns_structured_error_for_unknown_tool(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "no_such_tool",
+                                "arguments": "{}",
+                            }
+                        ],
+                    },
+                    {"content": "Adapted after the error.", "tool_calls": []},
+                ],
+                temp_dir,
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.findings, "Adapted after the error.")
+            tool_messages = [
+                message for message in llm.requests[1] if message["role"] == "tool"
+            ]
+            self.assertIn("Unknown tool", tool_messages[0]["content"])
+
+    def test_loop_handles_malformed_tool_arguments(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "read_file",
+                                "arguments": "{not json",
+                            }
+                        ],
+                    },
+                    {
+                        "content": "Recovered from malformed arguments.",
+                        "tool_calls": [],
+                    },
+                ],
+                temp_dir,
+            )
+            self.assertTrue(result.completed)
+            tool_messages = [
+                message for message in llm.requests[1] if message["role"] == "tool"
+            ]
+            self.assertIn("Malformed JSON", tool_messages[0]["content"])
+
+    def test_loop_stops_at_max_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "a.py").write_text("A = 1\n", encoding="utf-8")
+            Path(temp_dir, "b.py").write_text("B = 2\n", encoding="utf-8")
+            session = AgentSession(
+                project_dir=temp_dir, max_steps=2, max_repeated_calls=99
+            )
+            replies = [
+                {
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": f"call-{index}",
+                            "name": "read_file",
+                            "arguments": json.dumps({"path": path}),
+                        }
+                    ],
+                }
+                for index, path in enumerate(("a.py", "b.py"), start=1)
+            ]
+            result, _ = _run_loop(replies, temp_dir, session=session)
+            self.assertFalse(result.completed)
+            self.assertEqual(result.status, "max_steps")
+            self.assertEqual(result.steps, 2)
+
+    def test_loop_detects_repeated_tool_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            session = AgentSession(
+                project_dir=temp_dir, max_steps=5, max_repeated_calls=1
+            )
+            repeated = {
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "name": "read_file",
+                        "arguments": json.dumps({"path": "app.py"}),
+                    }
+                ],
+            }
+            result, _ = _run_loop(
+                [repeated, repeated, repeated], temp_dir, session=session
+            )
+            self.assertFalse(result.completed)
+            self.assertEqual(result.status, "doom_loop")
+            self.assertEqual(result.steps, 2)
+            self.assertEqual(result.tool_calls, 1)
+
+    def test_loop_cancellation_stops_before_llm_call(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            session = AgentSession(project_dir=temp_dir, max_steps=3)
+            session.cancelled = True
+            result, llm = _run_loop([], temp_dir, session=session)
+            self.assertEqual(result.status, "cancelled")
+            self.assertEqual(len(llm.requests), 0)
+
+    def test_loop_write_is_permission_gated(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, _ = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "create_file",
+                                "arguments": json.dumps(
+                                    {"path": "new.txt", "content": "hello\n"}
+                                ),
+                            }
+                        ],
+                    },
+                    {"content": "Created new.txt.", "tool_calls": []},
+                ],
+                temp_dir,
+                policy=_policy("ask", "yes"),
+            )
+            self.assertTrue(result.completed)
+            self.assertIn("new.txt", result.modified_files)
+            self.assertTrue(Path(temp_dir, "new.txt").is_file())
+
+    def test_loop_rejected_write_returns_denial_and_continues(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "create_file",
+                                "arguments": json.dumps(
+                                    {"path": "new.txt", "content": "hello\n"}
+                                ),
+                            }
+                        ],
+                    },
+                    {"content": "The user rejected the write.", "tool_calls": []},
+                ],
+                temp_dir,
+                policy=_policy("ask", "no"),
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.modified_files, [])
+            self.assertTrue(result.denials)
+            self.assertFalse(Path(temp_dir, "new.txt").exists())
+            tool_messages = [
+                message for message in llm.requests[1] if message["role"] == "tool"
+            ]
+            self.assertIn("rejected", tool_messages[0]["content"])
+
+    def test_loop_truncates_large_tool_output(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "big.txt").write_text("x" * 20000, encoding="utf-8")
+            session = AgentSession(
+                project_dir=temp_dir, max_steps=3, max_output_chars=600
+            )
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": "big.txt"}),
+                            }
+                        ],
+                    },
+                    {"content": "Inspected big.txt.", "tool_calls": []},
+                ],
+                temp_dir,
+                session=session,
+            )
+            self.assertTrue(result.completed)
+            tool_messages = [
+                message for message in llm.requests[1] if message["role"] == "tool"
+            ]
+            self.assertLessEqual(len(tool_messages[0]["content"]), 600)
+            self.assertIn("truncated", tool_messages[0]["content"])
+
+    def test_loop_handles_provider_error(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, _ = _run_loop(
+                [RuntimeError("provider unavailable")],
+                temp_dir,
+            )
+            self.assertFalse(result.completed)
+            self.assertEqual(result.status, "llm_error")
+            self.assertIn("provider unavailable", result.error)
+
+
+if __name__ == "__main__":
+    unittest.main()

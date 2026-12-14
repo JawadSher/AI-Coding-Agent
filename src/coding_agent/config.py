@@ -43,7 +43,26 @@ AGENT_LOOP_ENABLED: bool = os.getenv(
 }
 
 # Maximum tool-loop iterations per task.
-AGENT_LOOP_MAX_STEPS: int = 8
+AGENT_LOOP_MAX_STEPS: int = int(os.getenv("CODING_AGENT_MAX_STEPS", "8"))
+
+# Maximum number of tool calls the runtime will execute from a single LLM
+# response. Extra calls are answered with a structured error so the model can
+# re-plan instead of flooding the runtime.
+AGENT_LOOP_MAX_TOOL_CALLS: int = int(os.getenv("CODING_AGENT_MAX_TOOL_CALLS", "6"))
+
+# Stop the loop when the exact same tool call repeats this many times.
+AGENT_LOOP_MAX_REPEATED_CALLS: int = int(
+    os.getenv("CODING_AGENT_MAX_REPEATED_CALLS", "3")
+)
+
+# Maximum size of one tool result returned to the LLM (characters).
+TOOL_OUTPUT_MAX_CHARS: int = int(
+    os.getenv("CODING_AGENT_TOOL_OUTPUT_MAX_CHARS", "8000")
+)
+
+# Timeout for read-only tool execution (seconds). Command tools enforce their
+# own subprocess timeout.
+TOOL_TIMEOUT_SECONDS: int = int(os.getenv("CODING_AGENT_TOOL_TIMEOUT", "120"))
 
 # Approximate token budget for assembled LLM context (chars / 4).
 CONTEXT_TOKEN_BUDGET: int = 24000

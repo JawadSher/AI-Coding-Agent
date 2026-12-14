@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from . import edit_ops, file_ops, formatting, project, terminal, web
 
@@ -19,6 +19,22 @@ RISK_READ = "read"
 RISK_WRITE = "write"
 RISK_EXECUTE = "execute"
 RISK_DESTRUCTIVE = "destructive"
+
+# Curated starter set exposed to the dynamic LLM tool loop. The registry still
+# knows every tool; keeping the LLM-facing surface small makes tool selection
+# more reliable and keeps destructive operations out of the autonomous loop.
+STARTER_TOOL_NAMES: tuple[str, ...] = (
+    "list_directory",
+    "get_project_structure",
+    "read_file",
+    "search_project",
+    "find_function_or_class",
+    "get_file_diff",
+    "create_file",
+    "replace_text",
+    "run_tests",
+    "run_command",
+)
 
 
 @dataclass(frozen=True)
@@ -42,6 +58,65 @@ def _schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
         "required": required,
         "additionalProperties": False,
     }
+
+
+_JSON_TYPE_CHECKS: dict[str, Callable[[Any], bool]] = {
+    "string": lambda value: isinstance(value, str),
+    "integer": lambda value: isinstance(value, int) and not isinstance(value, bool),
+    "number": lambda value: isinstance(value, (int, float))
+    and not isinstance(value, bool),
+    "boolean": lambda value: isinstance(value, bool),
+    "array": lambda value: isinstance(value, list),
+    "object": lambda value: isinstance(value, dict),
+    "null": lambda value: value is None,
+}
+
+
+def validate_tool_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> list[str]:
+    """Validate arguments against a tool's JSON schema.
+
+    The schema subset used by this project is intentionally small (object,
+    required keys, primitive types, enum, and ``additionalProperties``), which
+    is enough to reject malformed LLM tool calls without pulling in a schema
+    dependency.
+    """
+    if not isinstance(arguments, dict):
+        return ["Tool arguments must be a JSON object."]
+
+    schema = spec.parameters or {}
+    properties: dict[str, Any] = schema.get("properties", {})
+    required: list[str] = schema.get("required", [])
+    errors: list[str] = []
+
+    for name in required:
+        if name not in arguments:
+            errors.append(f"Missing required argument: {name}")
+
+    if schema.get("additionalProperties") is False:
+        for name in arguments:
+            if name not in properties:
+                errors.append(f"Unexpected argument: {name}")
+
+    for name, value in arguments.items():
+        rule = properties.get(name)
+        if not isinstance(rule, dict):
+            continue
+        expected = rule.get("type")
+        if isinstance(expected, str):
+            checker = _JSON_TYPE_CHECKS.get(expected)
+            if checker is not None and not checker(value):
+                errors.append(
+                    f"Argument '{name}' must be of type {expected}, "
+                    f"got {type(value).__name__}"
+                )
+                continue
+        enum_values = rule.get("enum")
+        if isinstance(enum_values, list) and value not in enum_values:
+            errors.append(
+                f"Argument '{name}' must be one of {enum_values}, got {value!r}"
+            )
+
+    return errors
 
 
 _PATH_PROP = {
@@ -81,9 +156,27 @@ class ToolRegistry:
     def read_only_tools(self) -> list[ToolSpec]:
         return [spec for spec in self._tools.values() if spec.read_only]
 
-    def openai_tools(self, *, read_only_only: bool = False) -> list[dict[str, Any]]:
-        """Return tool definitions in OpenAI/Groq function-calling format."""
-        specs = self.read_only_tools() if read_only_only else self.all()
+    def select(self, names: Iterable[str]) -> list[ToolSpec]:
+        """Return registered specs for ``names`` in the requested order."""
+        return [self._tools[name] for name in names if name in self._tools]
+
+    def openai_tools(
+        self,
+        *,
+        read_only_only: bool = False,
+        names: Iterable[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return tool definitions in OpenAI/Groq function-calling format.
+
+        ``names`` restricts the result to a curated subset (e.g. the starter
+        tool set); ``read_only_only`` preserves the legacy read-only filter.
+        """
+        if names is not None:
+            specs = self.select(names)
+        elif read_only_only:
+            specs = self.read_only_tools()
+        else:
+            specs = self.all()
         return [
             {
                 "type": "function",
@@ -103,19 +196,34 @@ class ToolRegistry:
         *,
         base: str | Path | None = None,
     ) -> dict[str, Any]:
-        """Invoke a tool by name with keyword arguments."""
+        """Invoke a tool by name with validated keyword arguments."""
         spec = self.get(name)
         if spec is None:
-            return {"success": False, "error": f"Unknown tool: {name}"}
+            return {"success": False, "error": f"Unknown tool: {name}", "tool": name}
         kwargs = dict(arguments)
-        if base is not None and "base" in spec.parameters.get("properties", {}):
-            kwargs.setdefault("base", base)
+        if "base" in spec.parameters.get("properties", {}):
+            if base is not None and not kwargs.get("base"):
+                kwargs["base"] = str(base)
+            elif isinstance(kwargs.get("base"), Path):
+                kwargs["base"] = str(kwargs["base"])
+        errors = validate_tool_arguments(spec, kwargs)
+        if errors:
+            return {
+                "success": False,
+                "error": f"Invalid arguments for {name}: " + "; ".join(errors),
+                "invalid_arguments": errors,
+                "tool": name,
+            }
         try:
             return spec.handler(**kwargs)
         except TypeError as exc:
-            return {"success": False, "error": f"Invalid arguments for {name}: {exc}"}
+            return {
+                "success": False,
+                "error": f"Invalid arguments for {name}: {exc}",
+                "tool": name,
+            }
         except Exception as exc:  # noqa: BLE001
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": str(exc), "tool": name}
 
 
 def _build_registry() -> ToolRegistry:

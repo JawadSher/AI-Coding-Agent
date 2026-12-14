@@ -62,7 +62,7 @@ def build_graph() -> StateGraph:
         edges.route_after_inspect,
         {
             "investigate_error": "investigate_error",
-            "propose_solution": "propose_solution",
+            "agent_loop": "agent_loop",
         },
     )
     workflow.add_edge("research_problem", "agent_loop")
@@ -71,6 +71,7 @@ def build_graph() -> StateGraph:
         edges.route_after_agent_loop,
         {
             "propose_solution": "propose_solution",
+            "validate_changes": "validate_changes",
             "final_report": "final_report",
         },
     )
