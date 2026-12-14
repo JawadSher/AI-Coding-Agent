@@ -1,8 +1,8 @@
 <div align="center">
 
-# HashCode
+<h1 align="center"># HashCode</h1>
 
-**A terminal-first AI software engineer powered by Python, LangGraph, Groq, and Tavily**
+<p align="center"><strong>A terminal-first AI software engineer powered by Python, LangGraph, Groq, and Tavily</strong></p>
 
 [![Python](https://img.shields.io/badge/Python-3.14+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![LangGraph](https://img.shields.io/badge/LangGraph-Agent_Workflow-1C3C3C)](https://langchain-ai.github.io/langgraph/)
