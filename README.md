@@ -1,8 +1,7 @@
 <div align="center">
 
-<p align="center"><img src="assets/hashcode.svg" alt="HashCode Logo" width="200"/></p>
+<h1 align="center"><img src="assets/hashcode.svg" alt="HashCode Logo" width="600"/></h1>
 
-<h1 align="center"># HashCode</h1>
 
 <p align="center"><strong>A terminal-first AI software engineer powered by Python, LangGraph, Groq, and Tavily</strong></p>
 
