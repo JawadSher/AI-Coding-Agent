@@ -815,3 +815,521 @@ First inspect the entire repository and return:
 Wait for my approval of the implementation plan before making code changes.
 
 The ultimate goal is to build a reliable, extensible, secure AI coding agent where the LLM dynamically selects tools, while the runtime maintains strict control over execution, project boundaries, permissions, and verification.
+
+---
+
+# PHASE 13 — Terminal UI/UX Modernization
+
+# HashCode — Terminal UI/UX Modernization
+
+## Role
+Act as a senior Python CLI engineer and terminal UI/UX designer.
+
+Your task is to transform the existing HashCode AI Coding Agent terminal interface into a polished, professional developer experience inspired by the visual quality and interaction patterns of OpenCode.
+
+This is an enhancement of an existing application, NOT a rewrite.
+
+The goal is to create a consistent terminal design system with selectable color themes, an improved interactive input experience, beautiful execution output, and professional approval prompts.
+
+**Reference:** The provided OpenCode terminal screenshot.
+
+Use its visual language as inspiration, not its source code or an exact reproduction.
+
+---
+
+## 1. Inspect Before Implementing
+First inspect the existing repository.
+
+Pay particular attention to:
+
+- `src/coding_agent/cli.py`
+- `src/coding_agent/graph/nodes.py`
+- `src/coding_agent/permissions/approval.py`
+- `src/coding_agent/config.py`
+- `src/coding_agent/events.py`
+- `src/coding_agent/runtime/`
+- `src/coding_agent/graph/`
+- `pyproject.toml`
+- `tests/`
+Understand how terminal output and user input currently work.
+
+Identify every location that prints messages, requests input, displays approval prompts, reports errors, or presents verification results.
+
+Do not assume that all terminal interactions are in `cli.py`.
+
+Read the completed upgrade documentation and preserve its architecture.
+
+Before implementing, inspect Git status and existing diffs. Do not discard, overwrite, stash, reset, or commit existing user changes.
+
+## 2. Establish a Centralized Terminal UI Architecture
+Create a dedicated presentation layer.
+
+Suggested structure:
+
+```
+src/coding_agent/
+    ui/
+        __init__.py
+        console.py
+        theme.py
+        theme_manager.py
+        components.py
+        prompts.py
+        status.py
+        formatter.py
+```
+Responsibilities:
+
+**console.py**
+
+- Centralized Rich Console instance.
+- Terminal capability detection.
+- Color support and fallback.
+- Consistent output configuration.
+**theme.py**
+
+- Theme definitions.
+- Semantic color tokens.
+- Text styles.
+- Status styles.
+**theme_manager.py**
+
+- Load and select themes.
+- Validate theme names.
+- Persist user preferences.
+- Provide the currently active theme.
+**components.py**
+
+- Reusable panels.
+- Headers.
+- Section headings.
+- Status indicators.
+- Execution summaries.
+- Approval displays.
+**prompts.py**
+
+- Interactive input.
+- User confirmation.
+- Command handling.
+- Input history.
+**status.py**
+
+- Task progress.
+- Tool execution status.
+- Verification status.
+- Spinners and progress indicators.
+**formatter.py**
+
+- Consistent formatting for paths, commands, errors, diffs and reports.
+Keep business logic, graph nodes, runtime execution and UI rendering separate.
+
+Do not move agent execution logic into UI components.
+
+## 3. Introduce Selectable Themes
+Use Rich's Theme functionality or an equivalent centralized theme system.
+
+Initially support:
+
+1. Monochrome
+2. Tokyo Night
+3. Catppuccin Mocha
+4. Dracula
+5. Nord
+Monochrome must be the default.
+
+Create semantic color tokens rather than scattering hexadecimal colors or ANSI codes throughout the application.
+
+Example semantic tokens:
+
+```
+primary
+secondary
+muted
+success
+warning
+error
+info
+border
+background
+user_input
+assistant
+tool
+permission
+```
+Each theme must define these semantic styles consistently.
+
+Requirements:
+
+- Consistent colors across every application component.
+- Accessible foreground/background contrast.
+- Clear distinction between success, warning, error and informational messages.
+- No excessive gradients, decorative borders or rainbow coloring.
+- Avoid unnecessary colors in the default theme.
+- Respect terminals with limited color support.
+- Respect NO_COLOR and non-interactive output environments.
+
+## 4. Theme Selection and Persistence
+Users must be able to change themes.
+
+Support commands such as:
+
+```
+/theme
+/theme monochrome
+/theme tokyo-night
+/theme catppuccin-mocha
+/theme dracula
+/theme nord
+```
+Provide a simple interactive theme selection interface.
+
+Display available theme names and their descriptions.
+
+Persist the selected theme across application restarts.
+
+Use a cross-platform configuration location, respecting APPDATA on Windows and XDG_CONFIG_HOME on Linux/macOS.
+
+Suggested configuration:
+
+```
+{
+  "theme": "monochrome"
+}
+```
+Requirements:
+
+- Monochrome when no configuration exists.
+- Invalid theme names must gracefully fall back to monochrome.
+- Theme changes should apply immediately.
+- Configuration must not be overwritten unnecessarily.
+- Existing environment configuration must continue working.
+Do not introduce a large configuration framework for this feature.
+
+## 5. Modernize the Interactive Input Experience
+The current implementation uses ordinary Python input() calls.
+
+Improve this experience using prompt_toolkit where appropriate.
+
+Requirements:
+
+- Distinct input area.
+- Professional prompt indicator.
+- Clear separation between output and user input.
+- Command history.
+- Keyboard navigation.
+- Proper handling of empty input.
+- Ctrl+C cancellation.
+- Ctrl+D / EOF exit handling.
+- Support long prompts.
+- Preserve Unicode and multiline input where practical.
+Example visual direction:
+
+```
+╭─ HashCode ────────────────────────────────╮
+│                                           │
+│  › Find the authentication logic          │
+│    and explain its implementation.        │
+│                                           │
+╰───────────────────────────────────────────╯
+```
+This is illustrative. Adapt the actual layout to terminal width.
+
+Avoid creating an unnecessarily large input panel on every interaction.
+
+Support slash commands for common application actions.
+
+Do not break the existing request-processing workflow.
+
+## 6. Create a Professional Application Header
+Replace the basic startup message with a compact application identity.
+
+Example:
+
+```
+# HashCode
+
+AI Coding Agent
+Groq · LangGraph · Python
+
+Project: D:\my-project
+Mode: BUILD
+Theme: MONOCHROME
+```
+Requirements:
+
+- Compact and professional.
+- No oversized ASCII logos.
+- No unnecessary startup animation.
+- Display only useful information.
+- Adapt to narrow terminal widths.
+- Avoid exposing API keys or sensitive configuration.
+
+## 7. Improve Execution Feedback
+Modernize messages displayed during agent execution.
+
+Replace inconsistent plain-text output with reusable styled components.
+
+Example:
+
+```
+Analyzing request...
+
+✓ Project context loaded
+✓ 8 relevant files inspected
+● Searching authentication logic
+○ Verification pending
+```
+For tool execution:
+
+```
+● Reading src/auth/middleware.py
+✓ File read successfully
+
+● Searching for authentication handlers
+✓ 4 relevant matches found
+```
+For completion:
+
+```
+✓ Task completed
+
+Files modified: 3
+Tests passed: 24
+Tests failed: 0
+Verification: Successful
+```
+Requirements:
+
+- Consistent status symbols.
+- Appropriate theme colors.
+- Concise descriptions.
+- Avoid flooding the terminal.
+- Show meaningful progress rather than artificial animations.
+- Use spinners only while real operations are running.
+- Stop spinners before requesting user input.
+- Support non-TTY execution without live rendering.
+Do not display success indicators for operations that failed.
+
+## 8. Improve Approval and Permission Prompts
+Refactor `permissions/approval.py` to use the new presentation layer.
+
+Preserve the existing security and permission behavior completely.
+
+Display:
+
+- Tool name.
+- Operation.
+- Target.
+- Arguments.
+- Risk level.
+- Reason approval is required.
+- Proposed diff or deletion preview.
+Example:
+
+```
+╭─ Permission Required ─────────────────────╮
+│                                           │
+│  Operation: Modify file                   │
+│  Tool: replace_text                        │
+│  Target: src/auth.py                       │
+│  Risk: Medium                              │
+│                                           │
+│  Proposed changes:                         │
+│  + Updated authentication middleware       │
+│  - Removed deprecated validation logic     │
+│                                           │
+│  [Y] Approve once                          │
+│  [N] Reject                                │
+│  [A] Allow for this session                │
+╰───────────────────────────────────────────╯
+```
+The example is a visual reference, not permission to change existing approval semantics.
+
+Important:
+
+- Approval must still come from the human user.
+- The LLM cannot approve its own operations.
+- Existing typed deletion confirmations must remain.
+- Session approvals must preserve their current behavior.
+- No operation may execute before approval.
+- Existing permission engine tests must remain valid.
+
+## 9. Improve Diff and Code Presentation
+Use Rich syntax highlighting and suitable terminal formatting for:
+
+- Python code.
+- JSON.
+- YAML.
+- TOML.
+- Markdown.
+- Unified Git diffs.
+- Terminal commands.
+Requirements:
+
+- Respect the selected theme.
+- Do not highlight arbitrary output as code.
+- Handle large diffs without flooding the terminal.
+- Preserve line numbers where useful.
+- Make additions and deletions visually distinguishable.
+- Provide truncation indicators when output exceeds limits.
+
+## 10. Improve Verification and Final Reports
+Create reusable report components.
+
+Display:
+
+- Files created.
+- Files modified.
+- Files deleted.
+- Tests executed.
+- Tests passed and failed.
+- Linting status.
+- Verification status.
+- Remaining issues.
+- Rejected or skipped operations.
+Use clear visual status distinctions.
+
+A verification report must never claim success when checks were skipped or failed.
+
+Preserve all existing verification evidence and reporting fields.
+
+## 11. Interactive Commands
+Introduce a lightweight command system.
+
+Initially support:
+
+```
+/help
+/theme
+/theme monochrome
+/mode
+/status
+/clear
+/exit
+```
+Requirements:
+
+- Commands must be parsed before sending requests to the LLM.
+- Unknown commands should produce a helpful message.
+- Existing exit behavior must remain available.
+- Commands must not accidentally trigger coding tasks.
+- Do not implement unnecessary command complexity.
+
+## 12. Dependencies and Compatibility
+Evaluate:
+
+- Rich
+- prompt_toolkit
+Use Rich for rendering and prompt_toolkit for advanced input.
+
+Add dependencies only when justified.
+
+Avoid adding Textual or a full-screen TUI framework for this terminal-first redesign.
+
+Preserve:
+
+- Python 3.14 compatibility.
+- Existing Groq integration.
+- LangGraph orchestration.
+- Dynamic tool-calling runtime.
+- Permission engine.
+- Approval workflow.
+- Existing agent modes.
+- Verification lifecycle.
+- Existing public interfaces wherever practical.
+The UI must not become responsible for security decisions.
+
+## 13. Testing Requirements
+Add dedicated UI tests.
+
+At minimum test:
+
+- Default monochrome theme.
+- Every registered theme.
+- Invalid theme fallback.
+- Theme persistence.
+- Theme switching.
+- Configuration loading.
+- Color-disabled output.
+- NO_COLOR behavior.
+- Non-TTY rendering.
+- Input cancellation.
+- EOF handling.
+- Slash-command parsing.
+- Approval rendering.
+- Error rendering.
+- Verification report rendering.
+Mock interactive input.
+
+Use temporary directories for configuration tests.
+
+Do not make tests dependent on actual terminals, paid APIs or network access.
+
+Run the existing complete test suite after implementation.
+
+Do not modify existing tests simply to make them pass.
+
+## 14. Implementation Strategy
+Work incrementally.
+
+**Step 1:** Audit existing terminal output and input locations.
+
+**Step 2:** Introduce the centralized UI package.
+
+**Step 3:** Implement the theme system and persistence.
+
+**Step 4:** Modernize interactive input and command parsing.
+
+**Step 5:** Refactor execution feedback and status rendering.
+
+**Step 6:** Refactor permission and approval presentation.
+
+**Step 7:** Improve diff, code and verification reports.
+
+**Step 8:** Add tests and documentation.
+
+After each step:
+
+1. Explain what changed.
+2. List created and modified files.
+3. Run relevant tests.
+4. Fix regressions.
+5. Update the implementation progress.
+Do not rewrite unrelated modules.
+
+Do not silently remove functionality.
+
+Do not commit or push changes.
+
+## 15. Final Quality Requirements
+The finished HashCode terminal experience should feel:
+
+- Professional.
+- Minimal.
+- Developer-focused.
+- Consistent.
+- Fast.
+- Readable.
+- Customizable.
+The default monochrome theme should closely capture the restrained visual character of the provided OpenCode screenshot.
+
+Other themes should offer meaningful visual alternatives without changing the application's layout or behavior.
+
+Most importantly, this must remain a reliable AI coding agent, not just a visually attractive terminal application.
+
+## FIRST ACTION
+Do not modify any files immediately.
+
+Inspect the completed Phase 12 work, current Git status, all terminal interaction points, and existing tests.
+
+Return:
+
+1. Current terminal UI architecture.
+2. Every location requiring UI changes.
+3. Proposed UI package structure.
+4. Theme system design.
+5. Input interaction design.
+6. Dependency impact.
+7. Backward compatibility risks.
+8. Incremental implementation plan.
+Wait for my approval before implementing.
