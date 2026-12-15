@@ -1333,3 +1333,289 @@ Return:
 7. Backward compatibility risks.
 8. Incremental implementation plan.
 Wait for my approval before implementing.
+
+---
+
+# PHASE 14 — Windows CLI Distribution & Installation System
+
+# HashCode — Windows CLI Distribution & Installation System
+
+## Objective
+Transform HashCode into a distributable Windows CLI application that anyone can install using a single PowerShell command.
+
+Target installation experience:
+
+```
+irm https://YOUR-DOMAIN.com/install.ps1 | iex
+```
+After installation, users should be able to open any terminal and execute:
+
+```
+hashcode
+```
+HashCode must be installable without manually cloning the repository, creating virtual environments, or installing project dependencies.
+
+This is a Windows-only first release.
+
+## 1. Repository Audit
+Before implementing anything, inspect:
+
+- `pyproject.toml`
+- `src/coding_agent/cli.py`
+- `src/coding_agent/config.py`
+- All runtime dependencies
+- Existing tests
+- Existing GitHub Actions workflows
+- Existing versioning conventions
+- Current Git status and uncommitted changes
+Determine the minimum supported Python version from the actual dependency constraints.
+
+Do not assume Python compatibility.
+
+Do not change the existing agent architecture.
+
+## 2. Python Package Configuration
+Prepare HashCode for publishing as a Python distribution.
+
+Requirements:
+
+- Correct package metadata.
+- Correct package discovery.
+- Runtime dependencies included.
+- Console entry point configured.
+- Version metadata available at runtime.
+- README and license included.
+- Package builds successfully.
+Register:
+
+```
+[project.scripts]
+hashcode = "coding_agent.cli:main"
+```
+Verify that installing the package exposes the `hashcode` command on Windows.
+
+Ensure all required runtime files and modules are included.
+
+## 3. Distribution Strategy
+Use PyPI as the initial distribution source and an isolated installation environment through uv.
+
+Do not require users to clone GitHub repositories.
+
+Do not install project dependencies globally.
+
+Do not require administrator permissions.
+
+Do not use a development installation.
+
+Make the package installable through a stable published release.
+
+## 4. Windows PowerShell Installer
+Create:
+
+`installer/install.ps1`
+
+Support Windows PowerShell 5.1 and PowerShell 7+ where practical.
+
+The installer must:
+
+1. Detect Windows.
+2. Detect x64 or ARM64 architecture.
+3. Check Python compatibility.
+4. Detect whether uv is already installed.
+5. Install uv if necessary using its official installation method.
+6. Install HashCode in an isolated tool environment.
+7. Configure the user PATH if needed.
+8. Verify the executable.
+9. Display installation success and usage instructions.
+Use a user-level installation.
+
+Do not require administrator privileges.
+
+Make the installer idempotent.
+
+Repeated installation should update the existing installation instead of creating duplicate environments.
+
+Never overwrite unrelated PATH entries.
+
+Never overwrite user configuration.
+
+Use clear error messages and proper exit codes.
+
+## 5. Version Management
+Implement reliable version handling.
+
+Support:
+
+```
+hashcode --version
+hashcode update
+hashcode uninstall
+```
+The update command must update the installed distribution without damaging user configuration.
+
+The uninstall command must remove HashCode itself without deleting unrelated user files, logs or configuration unless the user explicitly requests their removal.
+
+Pinning or selecting a particular release should be supported where practical.
+
+## 6. API Configuration
+Preserve existing configuration requirements:
+
+- GROQ_API_KEY
+- TAVILY_API_KEY
+Add:
+
+```
+hashcode setup
+```
+This command should guide users through API configuration.
+
+Never embed API keys in the installer or distribution package.
+
+Never print secret values.
+
+Use a secure, user-specific configuration location.
+
+Preserve existing `.env` support and backward compatibility.
+
+## 7. Release Automation
+Create a GitHub Actions workflow:
+
+`.github/workflows/release.yml`
+
+On a versioned release:
+
+1. Check out the source.
+2. Set up the supported Python version.
+3. Install build dependencies.
+4. Build the distribution.
+5. Validate wheel and source distribution.
+6. Run relevant tests.
+7. Publish to PyPI using trusted publishing where supported.
+8. Attach distribution artifacts to the GitHub release.
+Use GitHub environment protection and avoid storing long-lived PyPI tokens when trusted publishing is available.
+
+Never publish automatically from arbitrary branches.
+
+## 8. Installer Hosting
+Prepare the installer for hosting at:
+
+`https://YOUR-DOMAIN.com/install.ps1`
+
+Do not invent a working domain.
+
+Document the exact deployment requirements.
+
+The installer should retrieve only official HashCode releases or the verified published package.
+
+Use HTTPS.
+
+Validate downloaded artifacts using published hashes or signatures where applicable.
+
+Do not execute unverified downloaded binaries.
+
+## 9. Installation Verification
+After installation, verify:
+
+```
+hashcode --version
+hashcode --help
+```
+Also test that:
+
+- HashCode launches from any working directory.
+- Existing project detection works.
+- Terminal input works.
+- Theme configuration works.
+- API configuration works.
+- Permission prompts work.
+- Agent execution works.
+- Existing user configuration survives updates.
+
+## 10. Testing
+Create automated tests for:
+
+- Package building.
+- Entry point generation.
+- Version reporting.
+- Installation.
+- Updating.
+- Uninstalling.
+- PATH configuration.
+- Missing Python.
+- Unsupported architectures.
+- Missing API credentials.
+- Invalid configuration.
+- Repeated installation.
+- Existing configuration preservation.
+Use temporary environments and mock network operations where possible.
+
+Add Windows CI testing.
+
+Do not make tests dependent on paid LLM API calls.
+
+## 11. Documentation
+Update README with:
+
+- Windows installation.
+- Requirements.
+- First-time setup.
+- API configuration.
+- Starting HashCode.
+- Updating.
+- Uninstalling.
+- Troubleshooting.
+- Supported Windows architecture.
+
+## 12. Security Requirements
+
+- No hardcoded credentials.
+- No administrator requirement by default.
+- No destructive installation behavior.
+- No modification of unrelated environment variables.
+- No execution of arbitrary remote commands.
+- Verify release provenance.
+- Handle interrupted installations safely.
+- Preserve existing user configuration.
+
+## 13. Implementation Strategy
+Work in these stages:
+
+Phase A: Audit current packaging and dependencies.
+
+Phase B: Configure Python package metadata and executable entry point.
+
+Phase C: Build and locally test the package.
+
+Phase D: Implement the Windows installer.
+
+Phase E: Implement update and uninstall commands.
+
+Phase F: Implement API setup.
+
+Phase G: Configure GitHub release automation.
+
+Phase H: Add Windows CI tests.
+
+Phase I: Update documentation.
+
+After every phase, run relevant tests and report modified files.
+
+Do not commit or push changes.
+
+Do not rewrite unrelated application code.
+
+## First Action
+Do not modify files immediately.
+
+First return:
+
+1. Current packaging status.
+2. Required pyproject.toml changes.
+3. Python compatibility requirements.
+4. Proposed installation architecture.
+5. Installer design.
+6. Release automation design.
+7. Security risks.
+8. Backward compatibility risks.
+9. Implementation plan.
+Wait for approval before implementation.
