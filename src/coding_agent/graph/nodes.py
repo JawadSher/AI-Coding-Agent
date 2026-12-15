@@ -44,6 +44,11 @@ from ..tools.change_tracker import ChangeJournal
 from ..tools.path_utils import resolve_project_path
 from ..tools.registry import REGISTRY, validate_tool_arguments
 from ..tools.text_io import normalize_newlines, read_text_file
+from ..ui.console import console
+from ..ui.prompts import command_help, parse_command, prompt_input, set_mode
+from ..ui.theme import THEMES
+from ..ui.theme_manager import theme_manager
+from ..ui.components import render_verification
 
 
 def append_task_summary(state: AgentState, summary: str) -> None:
@@ -193,19 +198,68 @@ def summarize_llm_error(exc: Exception) -> str:
 
 def user_input(state: AgentState) -> AgentState:
     """Accept the developer's input through the terminal."""
-    try:
-        request = input(
-            "\nEnter your request (project directory, file path, error message, or coding request)\n"
-            "Type 'exit', 'quit', or 'q' to exit: "
-        ).strip()
-    except EOFError:
-        print("\nInput stream closed. Exiting the AI Coding Agent.")
-        state.user_request = ""
-        state.execution_status = "exited"
-        return state
+    while True:
+        try:
+            request = prompt_input("\n› ").strip()
+        except EOFError:
+            console.print("\nInput stream closed. Exiting the AI Coding Agent.")
+            state.user_request = ""
+            state.execution_status = "exited"
+            return state
+
+        if not request:
+            continue
+        if request.lower() in {"exit", "quit", "q"}:
+            request = "/exit"
+        command = parse_command(request)
+        if command is None:
+            break
+        if command.name in {"exit", "quit", "q"}:
+            state.user_request = ""
+            state.execution_status = "exited"
+            console.print("Exiting the AI Coding Agent. Goodbye!")
+            return state
+        if command.name == "help":
+            console.print(command_help())
+        elif command.name == "theme":
+            if not command.argument:
+                for name, definition in THEMES.items():
+                    console.print(f"{name}: {definition.description}")
+            elif theme_manager.select(command.argument):
+                from ..ui.console import console as active_console
+
+                active_console.push_theme(theme_manager.theme, inherit=False)
+                console.print(f"Theme set to {theme_manager.name}.")
+            else:
+                console.print(
+                    f"Unknown theme '{command.argument}'. Available: {', '.join(THEMES)}"
+                )
+        elif command.name == "mode":
+            if not command.argument:
+                console.print(f"Agent mode: {state.agent_mode}")
+            else:
+                mode = normalize_mode(command.argument)
+                if mode != command.argument.lower():
+                    console.print(
+                        "Unknown mode. Choose build, plan, explore, or review."
+                    )
+                else:
+                    state.agent_mode = mode
+                    set_mode(mode)
+                    console.print(f"Agent mode set to {mode}.")
+        elif command.name == "status":
+            console.print(
+                f"Ready · mode: {state.agent_mode} · theme: {theme_manager.name}"
+            )
+        elif command.name == "clear":
+            console.clear()
+        else:
+            console.print(
+                f"Unknown command '/{command.name}'. Type /help for available commands."
+            )
 
     if request.lower() in {"exit", "quit", "q"}:
-        print("Exiting the AI Coding Agent. Goodbye!")
+        console.print("Exiting the AI Coding Agent. Goodbye!")
         state.user_request = ""
         state.execution_status = "exited"
         return state
@@ -250,7 +304,7 @@ def user_input(state: AgentState) -> AgentState:
         else:
             try:
                 answer = (
-                    input(
+                    prompt_input(
                         "\nApprove targeted code modifications for this run? (yes/no): "
                     )
                     .strip()
@@ -272,7 +326,7 @@ def user_input(state: AgentState) -> AgentState:
 
 def analyze_request(state: AgentState) -> AgentState:
     """Classify obvious paths and errors without spending an LLM request."""
-    print("\nAnalyzing your request...")
+    console.print("\nAnalyzing your request...")
     text = state.user_request
     direct_path = Path(text.strip().strip("\"'"))
     if direct_path.is_dir():
@@ -398,7 +452,7 @@ def extract_mentioned_file(text: str, project_root: Path) -> Path | None:
 
 def inspect_project(state: AgentState) -> AgentState:
     """Explore the project structure and gather dependency/config information."""
-    print("Inspecting the project...")
+    console.print("Inspecting the project...")
     target = state.user_request
     target_path = Path(target)
     traceback_match = re.search(r'File "([^"]+)", line ', target)
@@ -541,7 +595,7 @@ def inspect_project(state: AgentState) -> AgentState:
 
 def investigate_error(state: AgentState) -> AgentState:
     """Analyze terminal errors/tracebacks and inspect relevant code."""
-    print("Investigating the error...")
+    console.print("Investigating the error...")
     error = state.error_message or state.user_request
     if not error:
         state.execution_status = "no_error_to_investigate"
@@ -577,7 +631,7 @@ def investigate_error(state: AgentState) -> AgentState:
 
 def research_problem(state: AgentState) -> AgentState:
     """Optionally research the problem using Tavily web search."""
-    print("Checking current technical references...")
+    console.print("Checking current technical references...")
     query = state.root_cause or state.user_request
     if not query:
         state.execution_status = "nothing_to_research"
@@ -748,7 +802,7 @@ def agent_loop(state: AgentState) -> AgentState:
 
 def propose_solution(state: AgentState) -> AgentState:
     """Propose a solution based on gathered information."""
-    print("Preparing a focused solution...")
+    console.print("Preparing a focused solution...")
     mode = get_mode(state.agent_mode)
     state.agent_mode = mode.name
     target_file = state.dependency_info.get("target_file") or state.current_file
@@ -862,7 +916,7 @@ def propose_solution(state: AgentState) -> AgentState:
             else "Prepared a focused solution proposal and kept the proposal for approval."
         ),
     )
-    print("Solution proposal ready.")
+    console.print("Solution proposal ready.")
     return state
 
 
@@ -877,21 +931,21 @@ def request_approval(state: AgentState) -> AgentState:
         state.approved_operations = []
         state.approval_receipts = []
         append_task_summary(state, mode_denial_reason(mode.name))
-        print(
+        console.print(
             f"\n{mode.title} mode does not allow file modifications; "
             "no operations were planned or applied."
         )
         return state
 
-    print("\nGenerating the file-operation plan...")
+    console.print("\nGenerating the file-operation plan...")
     operations = generate_edit_operations(state)
     state.planned_operations = operations
     state.approved_operations = []
     state.approval_receipts = []
 
     if state.proposed_changes:
-        print("\nSOLUTION PROPOSAL:")
-        print(state.proposed_changes)
+        console.print("\nSOLUTION PROPOSAL:")
+        console.print(state.proposed_changes)
 
     if not operations:
         if state.operation_status == "already_applied":
@@ -901,7 +955,7 @@ def request_approval(state: AgentState) -> AgentState:
                 state,
                 "Confirmed proposed file changes are already present; skipped duplicate operations.",
             )
-            print(
+            console.print(
                 "\nThe proposed file changes are already present. No duplicate operation is needed."
             )
         elif state.operation_status == "generation_failed":
@@ -910,7 +964,7 @@ def request_approval(state: AgentState) -> AgentState:
                 state,
                 "Operation generation failed; stopped without changing files.",
             )
-            print(
+            console.print(
                 "\nCould not generate a valid file-operation plan. "
                 f"Task stopped safely: {state.execution_status}."
             )
@@ -921,10 +975,10 @@ def request_approval(state: AgentState) -> AgentState:
                 state,
                 "No concrete file operation was generated; stopping this sub-task.",
             )
-            print("\nThe model proposed no file changes. Task stopped safely.")
+            console.print("\nThe model proposed no file changes. Task stopped safely.")
         return state
 
-    print("\nSTRUCTURED FILE OPERATIONS:")
+    console.print("\nSTRUCTURED FILE OPERATIONS:")
     policy = _policy(state)
     project_dir = state.project_directory or str(Path.cwd())
     approved: list[dict[str, Any]] = []
@@ -938,7 +992,7 @@ def request_approval(state: AgentState) -> AgentState:
         reason = str(operation.get("approval_reason", "")).strip()
         spec = REGISTRY.by_operation(op)
         if spec is None:
-            print(
+            console.print(
                 f"\n[{index}] Stage: {stage} — DENIED: unsupported operation "
                 f"'{op}'. Skipping."
             )
@@ -956,7 +1010,7 @@ def request_approval(state: AgentState) -> AgentState:
         arguments = _operation_arguments(operation)
         validation_errors = validate_tool_arguments(spec, arguments)
         if validation_errors:
-            print(
+            console.print(
                 f"\n[{index}] Stage: {stage} — INVALID arguments for {op}: "
                 + "; ".join(validation_errors)
             )
@@ -995,7 +1049,7 @@ def request_approval(state: AgentState) -> AgentState:
         )
 
         if permission.decision == DENY:
-            print(
+            console.print(
                 f"\n[{index}] Stage: {stage} — DENIED by permission policy "
                 f"(mode={policy.mode}): {permission.reason} Skipping."
             )
@@ -1012,9 +1066,11 @@ def request_approval(state: AgentState) -> AgentState:
         if op in {"DELETE_FILE", "DELETE_PATH"}:
             preview = edit_ops.preview_delete(path, base=project_dir)
             if not preview.get("success"):
-                print(f"\n[{index}] Stage: {stage}")
-                print(f"    Deletion preview unavailable: {preview.get('error')}")
-                print("    This deletion stage will not be approved.")
+                console.print(f"\n[{index}] Stage: {stage}")
+                console.print(
+                    f"    Deletion preview unavailable: {preview.get('error')}"
+                )
+                console.print("    This deletion stage will not be approved.")
                 state.skipped_operations.append(
                     f"{op} {path}: deletion preview unavailable "
                     f"({preview.get('error')})"
@@ -1072,7 +1128,7 @@ def request_approval(state: AgentState) -> AgentState:
                 state.rejected_operations.append(f"{op} {path}")
                 emit_event("approval_denied", operation=op, stage=stage, path=path)
         elif permission.decision == ALLOW:
-            print(
+            console.print(
                 f"\n[{index}] Stage: {stage} — allowed by permission policy "
                 f"({permission.rule})."
             )
@@ -1127,8 +1183,8 @@ def _approve_deletion(state: AgentState, operation: dict[str, Any], stage: str) 
     path_part = str(operation.get("path", "")).strip()
     preview = edit_ops.preview_delete(path_part, base=project_dir)
     if not preview.get("success"):
-        print(f"    Deletion preview unavailable: {preview.get('error')}")
-        print("    This deletion stage will not be approved.")
+        console.print(f"    Deletion preview unavailable: {preview.get('error')}")
+        console.print("    This deletion stage will not be approved.")
         return False
     if preview.get("is_project_root"):
         stage = "delete_project"
@@ -1380,7 +1436,7 @@ def apply_changes(state: AgentState) -> AgentState:
         state.execution_status = "changes_already_applied"
         state.validation_status = "passed"
         return state
-    print("\nApplying approved file operations...")
+    console.print("\nApplying approved file operations...")
     policy = _policy(state)
 
     journal = state.change_journal
@@ -1579,7 +1635,7 @@ def validate_changes(state: AgentState) -> AgentState:
     ``route_after_validate`` can request a correction through the normal
     proposal/approval flow, up to the configured limit.
     """
-    print("Validating the changes...")
+    console.print("Validating the changes...")
     project_dir = state.project_directory or str(Path.cwd())
     state.validation_errors = []
     state.verification_steps = []
@@ -1628,18 +1684,18 @@ def validate_changes(state: AgentState) -> AgentState:
         )
 
     counts = report.counts()
-    print(
+    console.print(
         f"  Verification: {counts['passed']} passed, {counts['failed']} failed, "
         f"{counts['skipped']} skipped"
     )
-    print(
+    console.print(
         f"  Tests: {state.tests_status} "
         f"({'executed' if state.tests_executed else 'not executed'})"
     )
     if state.lint_status != "not_configured":
-        print(f"  Lint/format: {state.lint_status}")
+        console.print(f"  Lint/format: {state.lint_status}")
     if report.diff_files:
-        print(f"  Diff: generated for {report.diff_files} file(s)")
+        console.print(f"  Diff: generated for {report.diff_files} file(s)")
 
     if report.passed:
         state.validation_status = "passed"
@@ -1676,7 +1732,7 @@ def validate_changes(state: AgentState) -> AgentState:
             f"Validation failed: {state.validation_errors[0]}",
         )
         for error in state.validation_errors[:5]:
-            print(f"  - {error}")
+            console.print(f"  - {error}")
 
     emit_event(
         "verification_result",
@@ -1796,7 +1852,7 @@ def prepare_next_task(state: AgentState) -> AgentState:
         state,
         f"Completed previous sub-task; starting next sub-task: {next_task}",
     )
-    print(f"\nStarting next sub-task: {next_task}")
+    console.print(f"\nStarting next sub-task: {next_task}")
     return state
 
 
@@ -1902,12 +1958,13 @@ def _implementation_decisions(state: AgentState) -> list[str]:
 
 
 def _report_verification(state: AgentState) -> None:
+    render_verification(state)
     counts = {"passed": 0, "failed": 0, "skipped": 0}
     for step in state.verification_steps:
         status = str(step.get("status", ""))
         if status in counts:
             counts[status] += 1
-    print(
+    console.print(
         "  Verification checks: "
         f"{counts['passed']} passed, {counts['failed']} failed, "
         f"{counts['skipped']} skipped"
@@ -1915,11 +1972,11 @@ def _report_verification(state: AgentState) -> None:
     for step in state.verification_steps:
         if step.get("status") == "passed":
             continue
-        print(
+        console.print(
             f"    - {step.get('name')}: {step.get('status')} " f"({step.get('detail')})"
         )
     if state.verification_diff:
-        print(
+        console.print(
             f"  Diff: {len(state.verification_diff)} characters generated "
             "(stored in state.verification_diff)"
         )
@@ -1939,79 +1996,79 @@ def final_report(state: AgentState) -> AgentState:
         f"modified files={len(state.modified_files)}, "
         f"deleted paths={len(state.deleted_paths)}.",
     )
-    print("\nFINAL REPORT")
-    print(f"  Agent mode: {mode.name} ({mode.title})")
-    print(f"  Status: {state.execution_status}")
-    print(f"  Validation: {state.validation_status}")
-    print(f"  Retries: {state.retry_count}/{state.max_retries}")
-    print(f"  Permission mode: {state.permission_mode}")
-    print(f"  Agent steps: {state.agent_steps}")
+    console.print("\nFINAL REPORT")
+    console.print(f"  Agent mode: {mode.name} ({mode.title})")
+    console.print(f"  Status: {state.execution_status}")
+    console.print(f"  Validation: {state.validation_status}")
+    console.print(f"  Retries: {state.retry_count}/{state.max_retries}")
+    console.print(f"  Permission mode: {state.permission_mode}")
+    console.print(f"  Agent steps: {state.agent_steps}")
 
-    print("\n  What changed:")
+    console.print("\n  What changed:")
     if state.change_summary:
         for item in state.change_summary[:20]:
             backup = item.get("backup")
             suffix = f" (backup: {backup})" if backup else ""
-            print(f"    - {item.get('action')} {item.get('path')}{suffix}")
+            console.print(f"    - {item.get('action')} {item.get('path')}{suffix}")
         if len(state.change_summary) > 20:
-            print(f"    - ... (+{len(state.change_summary) - 20} more)")
+            console.print(f"    - ... (+{len(state.change_summary) - 20} more)")
     else:
-        print("    - No tracked file changes.")
-    print(f"  Files created: {created}")
-    print(f"  Files modified: {modified}")
-    print(f"  Paths deleted: {deleted}")
+        console.print("    - No tracked file changes.")
+    console.print(f"  Files created: {created}")
+    console.print(f"  Files modified: {modified}")
+    console.print(f"  Paths deleted: {deleted}")
 
-    print("\n  Verification:")
+    console.print("\n  Verification:")
     _report_verification(state)
-    print(
+    console.print(
         f"  Tests executed: {'yes' if state.tests_executed else 'no'} "
         f"(status: {state.tests_status})"
     )
     if state.test_results:
-        print("  Test output (excerpt):")
-        print(_excerpt(state.test_results))
-    print(f"  Lint/format: {state.lint_status}")
+        console.print("  Test output (excerpt):")
+        console.print(_excerpt(state.test_results))
+    console.print(f"  Lint/format: {state.lint_status}")
     if state.lint_results:
-        print(_excerpt(state.lint_results, limit=8))
+        console.print(_excerpt(state.lint_results, limit=8))
 
-    print("\n  Important implementation decisions:")
+    console.print("\n  Important implementation decisions:")
     for decision in _implementation_decisions(state):
-        print(f"    - {decision}")
+        console.print(f"    - {decision}")
 
-    print("\n  Remaining issues:")
+    console.print("\n  Remaining issues:")
     remaining = _remaining_issues(state)
     if remaining:
         for issue in remaining:
-            print(f"    - {issue}")
+            console.print(f"    - {issue}")
     else:
-        print("    - None reported.")
+        console.print("    - None reported.")
 
-    print("\n  Rejected operations:")
+    console.print("\n  Rejected operations:")
     if state.rejected_operations:
         for operation in state.rejected_operations:
-            print(f"    - {operation}")
+            console.print(f"    - {operation}")
     else:
-        print("    - None.")
-    print("  Skipped operations:")
+        console.print("    - None.")
+    console.print("  Skipped operations:")
     if state.skipped_operations:
         for operation in state.skipped_operations:
-            print(f"    - {operation}")
+            console.print(f"    - {operation}")
     else:
-        print("    - None.")
+        console.print("    - None.")
 
     if state.change_summary:
-        print(
+        console.print(
             "\n  Rollback strategy: session rollback restores exact original bytes "
             "in reverse order and reports conflicts instead of overwriting later "
             "user edits (rollback_changes(state) or "
             "AgentSession.rollback_changes())."
         )
     if state.rollback_result:
-        print(
+        console.print(
             "  Rollback: "
             f"{'success' if state.rollback_result.get('success') else 'incomplete'}"
         )
-    print(
+    console.print(
         f"\n  Context: ~{state.context_tokens} tokens, "
         f"{state.context_compactions} compaction(s)"
     )
@@ -2019,8 +2076,8 @@ def final_report(state: AgentState) -> AgentState:
         output = (
             state.proposed_changes or state.agent_findings or "No output produced."
         ).strip()
-        print(f"  {mode.title} mode output:\n{output}")
-    print("  Full details: response.md | events.jsonl\n")
+        console.print(f"  {mode.title} mode output:\n{output}")
+    console.print("  Full details: response.md | events.jsonl\n")
     emit_event(
         "final_report",
         agent_mode=mode.name,

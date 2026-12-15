@@ -1,0 +1,159 @@
+"""Terminal UI behavior without requiring a real terminal or API access."""
+
+from __future__ import annotations
+
+import io
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from coding_agent.permissions.approval import ApprovalManager, ApprovalRequest
+from coding_agent.state import AgentState
+from coding_agent.ui.components import render_error, render_verification
+from coding_agent.ui.console import make_console
+from coding_agent.ui.prompts import parse_command, prompt_input
+from coding_agent.ui.theme import THEMES
+from coding_agent.ui.theme_manager import ThemeManager, config_path
+
+
+class ThemeTests(unittest.TestCase):
+    def test_default_and_all_registered_themes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = ThemeManager(Path(directory) / "settings.json")
+            self.assertEqual(manager.name, "monochrome")
+            self.assertEqual(
+                set(THEMES),
+                {"monochrome", "tokyo-night", "catppuccin-mocha", "dracula", "nord"},
+            )
+            for name in THEMES:
+                self.assertTrue(manager.select(name, persist=False))
+                self.assertEqual(manager.name, name)
+
+    def test_invalid_theme_falls_back_to_monochrome(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text('{"theme":"made-up"}', encoding="utf-8")
+            manager = ThemeManager(path)
+            self.assertEqual(manager.name, "monochrome")
+            self.assertFalse(manager.select("made-up"))
+
+    def test_theme_persistence_and_unrelated_config_preservation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text('{"other":"kept"}', encoding="utf-8")
+            manager = ThemeManager(path)
+            self.assertTrue(manager.select("nord"))
+            self.assertEqual(ThemeManager(path).name, "nord")
+            self.assertIn('"other": "kept"', path.read_text(encoding="utf-8"))
+
+    def test_config_location_respects_platform_environment(self):
+        with patch.dict(
+            os.environ, {"APPDATA": "C:/AppData", "XDG_CONFIG_HOME": "C:/Xdg"}
+        ):
+            self.assertEqual(config_path(), Path("C:/AppData/hashcode/config.json"))
+        with patch.dict(os.environ, {"XDG_CONFIG_HOME": "C:/Xdg"}, clear=True):
+            self.assertEqual(config_path(), Path("C:/Xdg/hashcode/config.json"))
+
+    def test_no_color_and_non_tty_disable_ansi_output(self):
+        output = io.StringIO()
+        with patch.dict("os.environ", {"NO_COLOR": "1"}):
+            console = make_console(file=output, force_terminal=True)
+            console.print("plain")
+        self.assertNotIn("\x1b[", output.getvalue())
+        output = io.StringIO()
+        make_console(file=output, force_terminal=False).print("plain")
+        self.assertNotIn("\x1b[", output.getvalue())
+
+
+class PromptTests(unittest.TestCase):
+    def test_slash_command_parser_and_plain_request(self):
+        self.assertIsNone(parse_command("fix the parser"))
+        self.assertEqual(parse_command("/theme tokyo-night").name, "theme")
+        self.assertEqual(parse_command("/theme tokyo-night").argument, "tokyo-night")
+
+    def test_prompt_input_handles_cancellation_and_eof(self):
+        class CancelSession:
+            def prompt(self, *_args, **_kwargs):
+                raise KeyboardInterrupt
+
+        with (
+            patch("coding_agent.ui.prompts.PromptSession", object),
+            patch("coding_agent.ui.prompts._session", CancelSession()),
+            patch("coding_agent.ui.prompts.sys.stdin.isatty", return_value=True),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(prompt_input("› "), "")
+        with (
+            patch("builtins.input", side_effect=EOFError),
+            patch("coding_agent.ui.prompts.sys.stdin.isatty", return_value=False),
+        ):
+            with self.assertRaises(EOFError):
+                prompt_input("› ")
+
+    def test_commands_are_handled_before_a_request_is_returned(self):
+        from coding_agent.graph import nodes
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = AgentState()
+            with (
+                patch.object(
+                    nodes,
+                    "theme_manager",
+                    ThemeManager(Path(directory) / "settings.json"),
+                ),
+                patch("coding_agent.ui.prompts._mode", "build"),
+                patch("coding_agent.ui.prompts._mode_overridden", False),
+                patch.object(
+                    nodes,
+                    "prompt_input",
+                    side_effect=["/theme nord", "/mode review", "/exit"],
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                result = nodes.user_input(state)
+        self.assertEqual(result.execution_status, "exited")
+        self.assertEqual(result.user_request, "")
+        self.assertEqual(result.agent_mode, "review")
+
+
+class RenderTests(unittest.TestCase):
+    def test_approval_error_and_verification_render(self):
+        request = ApprovalRequest(
+            stage="edit_file",
+            tool_name="replace_text",
+            operation="Modify file",
+            target="src/app.py",
+            reason="A write needs approval.",
+            arguments={"path": "src/app.py"},
+            diff="--- a/src/app.py\n+++ b/src/app.py\n-old\n+new\n",
+        )
+        output = io.StringIO()
+        with redirect_stdout(output):
+            result = ApprovalManager().prompt(request, input_fn=lambda _prompt: "yes")
+            render_error("sample failure")
+            render_verification(
+                AgentState(
+                    validation_status="failed",
+                    tests_status="not_run",
+                    verification_steps=[{"name": "tests", "status": "skipped"}],
+                )
+            )
+        rendered = output.getvalue()
+        self.assertTrue(result.approved)
+        for expected in (
+            "Permission required",
+            "replace_text",
+            "src/app.py",
+            "Proposed changes",
+            "sample failure",
+            "failed",
+            "skipped",
+        ):
+            self.assertIn(expected, rendered)
+
+
+if __name__ == "__main__":
+    unittest.main()

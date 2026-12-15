@@ -46,6 +46,7 @@
 | 13 | Phase 10 - Preserve and Improve LangGraph Integration | done | Evaluated and retained LangGraph as the high-level workflow orchestrator. Documented explicit ownership: `graph/` owns state transitions/routing, `runtime/agent_loop.py` owns the LLM-tool loop, `runtime/tool_executor.py` owns tool-call validation/permission/approval/execution, and `tools/` owns tool implementations via `ToolRegistry.execute`. Removed duplicated/dead transition code (always-identical `route_after_analyze` branch replaced by a direct edge; unused `retry_or_finish` deleted). Added `tests/test_architecture.py` (8 tests) enforcing that the runtime imports neither the graph nor LangGraph, LangGraph is confined to `graph/builder.py`, the graph has one runtime entry point, and `chat_with_tools`/`execute_tool_calls` have single production call sites. 242 tests passing. |
 | 14 | Phase 11 - Testing Requirements | done | Audited the 242-test suite against every required area (tool registry, LLM client, agent runtime, permission engine, file operations) and filled the identified gaps: explicit tool retrieval/unknown lookup, LLM multiple-tool-call normalization, LLM provider-error propagation, sequential tool calls across turns, and runtime recovery after tool execution failure. All tests use mocked LLM responses and temporary project directories; none depend on paid API calls. 247 tests passing. |
 | 15 | Phase 12 - Documentation | done | Added `docs/architecture.md` covering overall architecture, the graph execution lifecycle, tool registry, native LLM tool calling, permission system, approval workflow, project context, agent modes, verification/recovery, and how to add a tool or permission rule and run tests, with Mermaid diagrams throughout. Updated the README with a documentation link, quick extension recipes, per-module test command, and the docs directory in the project tree; updated the architecture assessment. Documentation only - 247 tests remain passing. |
+| 16 | Phase 13 - Terminal UI/UX Modernization | done | Added a centralized `ui/` presentation package with semantic themes (monochrome default plus Tokyo Night, Catppuccin Mocha, Dracula, Nord), persistent config, Rich console/report/approval/diff formatting, and prompt_toolkit multiline history input with a non-TTY fallback. Added local `/help`, `/theme`, `/mode`, `/status`, `/clear`, and `/exit` commands; routed graph status output through Rich and retained the permission engine and typed deletion confirmations. Added focused UI tests and documented terminal commands/preferences. Full test suite and compile checks passed (see latest entry). |
 
 ## Baseline (state before this tracker was created)
 
@@ -543,7 +544,7 @@ foundations; close the listed gaps.
 - Tests: `uv run python -m unittest discover -s tests` -> **247 passing**
   (2 skipped: file symlink creation unavailable without privileges).
   `compileall` clean; changed test files formatted with Black.
-- **Next step: Phase 12 - Documentation** (not started in this session).
+- **Next step: Phase 13 - Terminal UI/UX Modernization** (completed below).
 
 ### 2026-12-15 — Step 14 (Phase 12) completed
 
@@ -579,4 +580,27 @@ foundations; close the listed gaps.
 - Documentation-only change; `uv run python -m unittest discover -s tests`
   still reports **247 passing** (2 skipped: file symlink creation unavailable
   without privileges). `compileall` clean.
-- **Next step: Phase 13+ per `upgrades.md`** (not started in this session).
+
+### 2026-12-15 — Step 16 (Phase 13) completed
+
+- Added `src/coding_agent/ui/` with semantic Rich styles and five selectable
+  themes. Monochrome is the default; the active theme is persisted to the
+  platform config directory, invalid preferences fall back safely, and
+  `NO_COLOR`/non-TTY output disables ANSI styling.
+- Replaced the basic startup line with a compact HashCode header. Graph node
+  feedback now uses the shared Rich console; verification summaries use a
+  reusable report component, and approval requests render their target,
+  arguments, risk, reason, proposed diff, or deletion preview in one panel.
+- Added prompt_toolkit multiline input with history and graceful cancellation,
+  EOF handling, and a plain-input fallback. Added local slash commands for
+  help, themes, modes, status, clear, and exit; these are handled before the
+  request reaches the graph's model workflow.
+- Added `rich` and `prompt_toolkit` dependencies and updated `uv.lock`. Added
+  isolated UI tests for theme persistence/fallback, color handling, command
+  parsing, input cancellation/EOF, approval, errors, and verification output.
+- Updated README terminal usage instructions. `uv run python -m unittest
+  discover -s tests` reports **256 tests run: 254 passed, 2 skipped** (symlink
+  tests are skipped because this environment does not permit symlink creation).
+  `uv run python -m compileall
+  -q src main.py tests` completed cleanly.
+- **Phase 13 is complete.**

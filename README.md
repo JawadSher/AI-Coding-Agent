@@ -266,6 +266,17 @@ Never commit `.env` or paste API keys into source files or logs.
 
 ## Usage
 
+The interactive terminal uses a restrained monochrome theme by default. Use
+`/help` to see commands, `/theme` to list themes, and `/theme nord` (or
+`tokyo-night`, `catppuccin-mocha`, `dracula`, `monochrome`) to switch and save a
+preference. `/mode` displays the current mode; `/mode build`, `/mode plan`,
+`/mode explore`, or `/mode review` changes the session mode. `/status`, `/clear`,
+and `/exit` are also available. Commands are handled locally and are not sent
+to the model. Preferences use `%APPDATA%/hashcode/config.json` on Windows and
+`$XDG_CONFIG_HOME/hashcode/config.json` (or `~/.config/hashcode/config.json`) on
+Linux and macOS. `NO_COLOR` disables color, and piped/non-TTY sessions use plain
+input and output.
+
 ### Run with Python
 
 ```bash

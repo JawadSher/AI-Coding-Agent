@@ -3,12 +3,12 @@
 The approval layer only ever runs after :mod:`coding_agent.permissions.engine`
 has classified a call as ``ask``. It shows the user every relevant detail and
 returns an explicit outcome. The model can never approve its own call: the only
-input source is the human-facing ``input`` callable.
+input source is a human-facing terminal prompt or an explicitly injected test
+input function.
 """
 
 from __future__ import annotations
 
-import builtins
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -72,7 +72,12 @@ class ApprovalManager:
     ) -> ApprovalOutcome:
         """Show the approval details and return an explicit outcome."""
         self._render(request)
-        ask = input_fn or builtins.input
+        if input_fn is None:
+            from ..ui.prompts import prompt_input
+
+            ask = prompt_input
+        else:
+            ask = input_fn
 
         if request.stage in _DELETE_STAGES or (
             request.preview is not None and request.preview.get("is_project_root")
@@ -99,59 +104,9 @@ class ApprovalManager:
         return ApprovalOutcome(False, REJECTED, "User rejected the operation.")
 
     def _render(self, request: ApprovalRequest) -> None:
-        stage = request.stage or request.tool_name or "operation"
-        target = request.target or _target_from_arguments(request.arguments)
-        operation = request.operation or stage
-        print(f"\nStage: {stage}")
-        print(f"    Tool: {request.tool_name or operation}")
-        if request.description:
-            print(f"    Description: {request.description}")
-        print(f"    Action: {operation}")
-        if target:
-            print(f"    Target: {target}")
-        if request.risk:
-            print(f"    Risk: {request.risk}")
-        if request.decision:
-            print(f"    Permission decision: {request.decision}")
+        from ..ui.components import render_approval
 
-        arguments = request.arguments or {}
-        command = arguments.get("command")
-        if command:
-            print(f"    Command: {_preview_value(command)}")
-        if arguments:
-            print("    Arguments:")
-            for key, value in arguments.items():
-                print(f"      {key}: {_preview_value(value)}")
-        if request.reason:
-            print(f"    Reason approval needed: {request.reason}")
-
-        if request.diff:
-            print(f"\n    Proposed changes (diff):\n{_indent(request.diff)}")
-        elif request.preview:
-            print("\n    Proposed changes:")
-            self._print_deletion_preview(request.preview)
-        else:
-            proposed = arguments.get("content") or arguments.get("new_content")
-            if proposed:
-                print(f"\n    Proposed content:\n{_indent(str(proposed))}")
-
-    def _print_deletion_preview(self, preview: dict[str, Any]) -> None:
-        print("      Deletion preview:")
-        print(f"        Type: {'folder' if preview.get('is_directory') else 'file'}")
-        print(
-            f"        Contents: {preview.get('file_count', 0)} file(s), "
-            f"{preview.get('directory_count', 0)} folder(s), "
-            f"{_format_bytes(int(preview.get('total_bytes', 0)))}"
-        )
-        if preview.get("is_directory"):
-            for entry in preview.get("entries", [])[:10]:
-                print(f"          - {entry}")
-            if preview.get("truncated"):
-                print("          - ... (more files not shown)")
-        print(
-            "      A backup will be kept next to the target as "
-            "'<name>.coding-agent.bak'."
-        )
+        render_approval(request)
 
     def _confirm_deletion(
         self,
@@ -186,25 +141,13 @@ def _yes_no(ask: Callable[[str], str], prompt: str) -> bool:
     return answer in _APPROVE_WORDS
 
 
-def _target_from_arguments(arguments: dict[str, Any]) -> str:
-    for key in ("path", "working_directory", "command", "query"):
-        value = arguments.get(key)
-        if isinstance(value, str) and value.strip():
-            return value
-    return ""
-
-
 def _preview_value(value: Any, limit: int = 400) -> str:
-    """Render one tool argument for the approval prompt without flooding it."""
+    """Keep the legacy argument-preview helper available for callers."""
     if isinstance(value, str):
-        text = value.replace("\n", "\\n")
-        return text if len(text) <= limit else text[: limit - 3] + "..."
-    rendered = repr(value)
+        rendered = value.replace("\n", "\\n")
+    else:
+        rendered = repr(value)
     return rendered if len(rendered) <= limit else rendered[: limit - 3] + "..."
-
-
-def _indent(text: str, prefix: str = "      ") -> str:
-    return "\n".join(prefix + line for line in str(text).splitlines())
 
 
 def _format_bytes(total: int) -> str:

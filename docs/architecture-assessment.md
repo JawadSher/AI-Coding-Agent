@@ -352,6 +352,12 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 > extension recipes, the docs directory in the project tree, and per-module
 > test instructions.
 
+> **Phase 13 update:** added a centralized Rich-based terminal presentation
+> layer with persisted semantic themes, prompt_toolkit multiline input and
+> history, local slash commands, reusable approval/error/verification views,
+> and color-safe non-TTY behavior. The permission engine and deletion
+> confirmations remain authoritative for side effects.
+
 ## 11. Recommended implementation order (per upgrades.md)
 
 1. **Phase 1** — registry hardening: categories + curated starter set (W5),
@@ -376,6 +382,9 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
     execution, enforced by architecture tests.
 11. **Phase 12** (done) — documentation: architecture reference, diagrams,
     and extension guides in `docs/architecture.md`, linked from the README.
+
+12. **Phase 13** (done) â€” terminal UI: themes, interactive input, commands,
+    approval and verification rendering, and terminal UI tests.
 
 Preserve working functionality throughout: every phase keeps the existing
 nodes/tests green and extends rather than replaces.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 
 from .config import AGENT_MODE, PERMISSION_MODE
 from .events import emit_event, set_session_id
@@ -13,6 +14,8 @@ from .response_log import reset_response_log
 
 def create_initial_state() -> dict[str, object]:
     """Create a fresh state for one coding-agent task."""
+    from .ui.prompts import get_mode, has_mode_override
+
     return {
         "user_request": "",
         "project_directory": None,
@@ -52,7 +55,11 @@ def create_initial_state() -> dict[str, object]:
         "agent_findings": "",
         "agent_steps": 0,
         "permission_mode": PERMISSION_MODE,
-        "agent_mode": normalize_mode(AGENT_MODE),
+        "agent_mode": (
+            normalize_mode(get_mode())
+            if has_mode_override()
+            else normalize_mode(AGENT_MODE)
+        ),
         "session_allowlist": [],
         "project_instructions": "",
         "mentioned_files": [],
@@ -81,7 +88,11 @@ def _result_value(result: object, key: str, default: object = None) -> object:
 
 def main() -> None:
     """Run the AI Coding Agent continuously until the developer exits."""
-    print("AI Coding Agent ready.")
+    from .ui import render_header, status
+    from .ui.prompts import get_mode, set_mode
+
+    set_mode(normalize_mode(AGENT_MODE))
+    render_header(str(Path.cwd()), get_mode())
     thread_id = str(uuid.uuid4())
     set_session_id(thread_id)
 
@@ -108,4 +119,4 @@ def main() -> None:
             modified_files=_result_value(result, "modified_files", []),
             deleted_paths=_result_value(result, "deleted_paths", []),
         )
-        print("\nTask complete. Starting a fresh task.")
+        status("Task complete. Starting a fresh task.", "success")
