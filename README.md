@@ -302,12 +302,13 @@ uv run coding-agent
 Enter one of:
 
 ```text
+/exit
 exit
 quit
 q
 ```
 
-After a task finishes, the agent starts a new prompt automatically instead of closing. Enter one of the exit commands to end the session.
+You can also press `Ctrl+D` (or close the input stream) to exit immediately. The startup header lists these options. After a task finishes, the agent starts a new prompt automatically instead of closing, so use one of the exit commands to end the session. `Ctrl+C` while typing only cancels the current input.
 
 ---
 

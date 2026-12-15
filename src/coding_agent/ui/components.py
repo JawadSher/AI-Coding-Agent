@@ -14,6 +14,11 @@ def render_header(project: str, mode: str) -> None:
     content.append(
         f"Project: {project}\nMode: {mode.upper()}  Theme: {theme_manager.name.upper()}"
     )
+    content.append(
+        "\nExit: /exit  |  exit  |  quit  |  q  |  Ctrl+D"
+        "\nCommands: /help  /theme  /mode  /status  /clear",
+        style="muted",
+    )
     console.print(Panel.fit(content, border_style="border", padding=(0, 1), box=ASCII))
 
 

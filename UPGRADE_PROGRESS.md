@@ -623,3 +623,13 @@ foundations; close the listed gaps.
   returned to the next prompt and exited cleanly on EOF.
 - Tests: `uv run python -m unittest discover -s tests` -> **257 passing**
   (2 skipped: file symlink creation unavailable). `compileall` clean.
+
+### 2026-12-15 - Startup exit hint
+
+- The startup header now shows how to leave the session:
+  `Exit: /exit | exit | quit | q | Ctrl+D` plus the local command list
+  (`/help /theme /mode /status /clear`) in `ui/components.py`.
+- Updated the README exit instructions (`/exit` and Ctrl+D, Ctrl+C cancels
+  input only) and added a UI render test.
+- Tests: `uv run python -m unittest discover -s tests` -> **258 passing**
+  (2 skipped: file symlink creation unavailable).

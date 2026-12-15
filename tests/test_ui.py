@@ -12,7 +12,11 @@ from unittest.mock import patch
 
 from coding_agent.permissions.approval import ApprovalManager, ApprovalRequest
 from coding_agent.state import AgentState
-from coding_agent.ui.components import render_error, render_verification
+from coding_agent.ui.components import (
+    render_error,
+    render_header,
+    render_verification,
+)
 from coding_agent.ui.console import make_console
 from coding_agent.ui.prompts import parse_command, prompt_input
 from coding_agent.ui.theme import THEMES
@@ -120,6 +124,22 @@ class PromptTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
+    def test_header_shows_exit_options_and_commands(self) -> None:
+        output = io.StringIO()
+        with redirect_stdout(output):
+            render_header("D:/HashCode", "build")
+        rendered = output.getvalue()
+        for expected in (
+            "HashCode",
+            "Exit:",
+            "/exit",
+            "quit",
+            "Ctrl+D",
+            "Commands:",
+            "/help",
+        ):
+            self.assertIn(expected, rendered)
+
     def test_approval_error_and_verification_render(self):
         request = ApprovalRequest(
             stage="edit_file",
