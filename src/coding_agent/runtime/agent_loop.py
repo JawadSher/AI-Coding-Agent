@@ -20,6 +20,7 @@ from ..context.compaction import compact_messages, estimate_message_tokens
 from ..events import emit_event
 from ..modes import filter_tools_for_mode, mode_system_prompt, normalize_mode
 from ..permissions import PermissionPolicy
+from ..tools import git_ops
 from ..tools.registry import ToolRegistry
 from .session import AgentSession
 from .tool_executor import (
@@ -38,12 +39,19 @@ or reject side-effecting operations.
 
 Rules:
 - Read the relevant files before editing them.
-- Prefer targeted replacements over rewriting whole files.
+- In a Git repository, inspect existing user changes with git_status/git_diff
+  before modifying files, and preserve unrelated user work.
+- Never commit, push, discard unrelated changes, or run destructive/restore Git
+  operations without explicit user authorization.
+- Prefer targeted replacements over rewriting whole files; review the diff and
+  validation result returned by edit tools.
 - Stay inside the approved project directory; never try to access secrets.
 - Use the tools one or several at a time when independent.
 - If a tool is denied, rejected, or fails, adapt your approach. Never repeat the
   exact same failing tool call; explain or try a different approach instead.
 - Do not claim tests passed unless a tool result shows the test output.
+- If validation fails, report the failure instead of claiming the change is
+  complete.
 - When the task is complete, reply with a concise final summary and no tool
   calls. Do not include a tool call in that final reply.
 
@@ -70,6 +78,10 @@ class AgentLoopResult:
     context_compactions: int = 0
     context_tokens: int = 0
     agent_mode: str = "build"
+    change_summary: list[dict[str, Any]] = field(default_factory=list)
+    change_journal: Any = None
+    git_inspected: bool = False
+    git_status_summary: str = ""
 
 
 def _summarize_error(exc: Exception) -> str:
@@ -88,6 +100,7 @@ def _build_user_message(
     target_file: str | None,
     project_instructions: str,
     project_summary: str = "",
+    git_context: str = "",
 ) -> str:
     parts = [
         f"User request:\n{user_request}",
@@ -96,6 +109,8 @@ def _build_user_message(
         f"Root cause identified so far:\n{root_cause or 'Not identified.'}",
         f"Known target file:\n{target_file or 'Not identified.'}",
     ]
+    if git_context:
+        parts.append(f"Existing Git state:\n{git_context}")
     if project_summary:
         parts.append(f"Project discovery:\n{project_summary}")
     if project_instructions:
@@ -162,6 +177,10 @@ def run_agent_loop(
             context_compactions=session.context_compactions,
             context_tokens=session.context_tokens,
             agent_mode=resolved_mode,
+            change_summary=session.change_journal.summary(),
+            change_journal=session.change_journal,
+            git_inspected=session.git_inspected,
+            git_status_summary=session.git_status_summary,
             **kwargs,
         )
 
@@ -177,6 +196,25 @@ def run_agent_loop(
             f"\nProject instructions file content:\n{project_instructions}\n"
         )
 
+    snapshot = git_ops.git_status(project_dir_str)
+    git_context = ""
+    if snapshot.get("success"):
+        session.git_status_summary = str(snapshot.get("summary") or "")
+        git_context = session.git_status_summary
+        changes = snapshot.get("changes") or []
+        if snapshot.get("clean"):
+            session.git_inspected = True
+        if changes:
+            git_context += (
+                "\nChanged paths: "
+                + ", ".join(str(line) for line in changes[:25])
+                + (f" (+{len(changes) - 25} more)" if len(changes) > 25 else "")
+                + "\nReview existing changes with git_diff before editing files "
+                "that already contain user work; preserve unrelated changes."
+            )
+        else:
+            git_context += "\nWorking tree clean before this task."
+
     session.messages = [
         {"role": "system", "content": system_prompt},
         {
@@ -189,6 +227,7 @@ def run_agent_loop(
                 target_file=target_file,
                 project_instructions=project_instructions,
                 project_summary=project_summary,
+                git_context=git_context,
             ),
         },
     ]

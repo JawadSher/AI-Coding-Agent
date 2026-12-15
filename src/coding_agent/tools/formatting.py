@@ -8,10 +8,24 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .path_utils import resolve_project_path
+from .text_io import read_text_file
 
-def detect_language(path: str | Path) -> str:
+
+def _resolve_format_path(
+    path: str | Path, base: str | Path | None
+) -> tuple[Path | None, str | None]:
+    if base is None:
+        return Path(path), None
+    resolved, error = resolve_project_path(path, base)
+    return resolved, error
+
+
+def detect_language(path: str | Path, base: str | Path | None = None) -> str:
     """Detect a source language from its file extension or shebang."""
-    file_path = Path(path)
+    file_path, _error = _resolve_format_path(path, base)
+    if file_path is None:
+        return "unknown"
     suffix = file_path.suffix.lower()
     extension_map = {
         ".py": "python",
@@ -41,8 +55,8 @@ def detect_language(path: str | Path) -> str:
         return extension_map[suffix]
 
     try:
-        first_line = file_path.read_text(encoding="utf-8").splitlines()[:1]
-    except (OSError, UnicodeDecodeError):
+        first_line = read_text_file(file_path).text.splitlines()[:1]
+    except OSError, UnicodeDecodeError, ValueError:
         first_line = []
     if first_line:
         shebang = first_line[0].lower()
@@ -51,9 +65,13 @@ def detect_language(path: str | Path) -> str:
     return "unknown"
 
 
-def validate_syntax(path: str | Path, content: str) -> dict[str, Any]:
+def validate_syntax(
+    path: str | Path, content: str, base: str | Path | None = None
+) -> dict[str, Any]:
     """Validate syntax for supported languages before content is written."""
-    file_path = Path(path)
+    file_path, error = _resolve_format_path(path, base)
+    if error or file_path is None:
+        return {"valid": False, "error": error}
     language = detect_language(file_path)
 
     if language == "python":
@@ -72,7 +90,10 @@ def validate_syntax(path: str | Path, content: str) -> dict[str, Any]:
     if language in {"c", "cpp"}:
         compiler = shutil.which("g++" if language == "cpp" else "gcc")
         if not compiler:
-            return {"valid": None, "error": "No C/C++ compiler found for syntax validation."}
+            return {
+                "valid": None,
+                "error": "No C/C++ compiler found for syntax validation.",
+            }
 
         suffix = file_path.suffix or (".cpp" if language == "cpp" else ".c")
         temp_path = file_path.with_name(f".coding-agent-{file_path.name}{suffix}")
@@ -95,9 +116,11 @@ def validate_syntax(path: str | Path, content: str) -> dict[str, Any]:
     return {"valid": None, "error": None}
 
 
-def format_document(path: str | Path) -> dict[str, Any]:
+def format_document(path: str | Path, base: str | Path | None = None) -> dict[str, Any]:
     """Format a document using a language-specific formatter."""
-    file_path = Path(path)
+    file_path, error = _resolve_format_path(path, base)
+    if error or file_path is None:
+        return {"success": False, "error": error}
     if not file_path.is_file():
         return {"success": False, "error": f"File does not exist: {file_path}"}
 
@@ -119,7 +142,11 @@ def format_document(path: str | Path) -> dict[str, Any]:
     if language in {"c", "cpp"}:
         clang_format = shutil.which("clang-format")
         if not clang_format:
-            return {"success": False, "language": language, "error": "clang-format is not installed."}
+            return {
+                "success": False,
+                "language": language,
+                "error": "clang-format is not installed.",
+            }
         try:
             result = subprocess.run(
                 [clang_format, "-i", str(file_path)],
@@ -130,7 +157,11 @@ def format_document(path: str | Path) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             return {"success": False, "language": language, "error": str(exc)}
         if result.returncode != 0:
-            return {"success": False, "language": language, "error": result.stderr.strip()}
+            return {
+                "success": False,
+                "language": language,
+                "error": result.stderr.strip(),
+            }
         return {"success": True, "language": language, "error": None}
 
     return {"success": True, "language": language, "error": None}

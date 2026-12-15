@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from .formatting import detect_language, validate_syntax
+from .path_utils import resolve_project_path
+from .text_io import read_text_file
 
 
 def run_command(
@@ -66,16 +68,23 @@ def run_tests(working_directory: str | Path | None = None) -> dict[str, Any]:
     }
 
 
-def check_python_syntax(path: str | Path) -> dict[str, Any]:
+def check_python_syntax(
+    path: str | Path, base: str | Path | None = None
+) -> dict[str, Any]:
     """Check Python syntax of a file by compiling it."""
     try:
-        file_path = Path(path)
+        if base is not None:
+            file_path, error = resolve_project_path(path, base)
+            if error or file_path is None:
+                return {"valid": False, "error": error}
+        else:
+            file_path = Path(path)
         if not file_path.exists():
             return {"valid": False, "error": f"File does not exist: {file_path}"}
         if not file_path.is_file():
             return {"valid": False, "error": f"Not a file: {file_path}"}
 
-        source = file_path.read_text(encoding="utf-8")
+        source = read_text_file(file_path).text
         compile(source, str(file_path), "exec")
         return {"valid": True, "error": None}
     except SyntaxError as exc:
@@ -87,9 +96,16 @@ def check_python_syntax(path: str | Path) -> dict[str, Any]:
         return {"valid": False, "error": str(exc)}
 
 
-def check_source_syntax(path: str | Path) -> dict[str, Any]:
+def check_source_syntax(
+    path: str | Path, base: str | Path | None = None
+) -> dict[str, Any]:
     """Check syntax for supported source languages."""
-    file_path = Path(path)
+    if base is not None:
+        file_path, error = resolve_project_path(path, base)
+        if error or file_path is None:
+            return {"valid": False, "error": error}
+    else:
+        file_path = Path(path)
     if not file_path.exists():
         return {"valid": False, "error": f"File does not exist: {file_path}"}
 
@@ -97,5 +113,8 @@ def check_source_syntax(path: str | Path) -> dict[str, Any]:
     if language == "python":
         return check_python_syntax(file_path)
 
-    content = file_path.read_text(encoding="utf-8")
+    try:
+        content = read_text_file(file_path).text
+    except Exception as exc:  # noqa: BLE001
+        return {"valid": False, "error": str(exc)}
     return validate_syntax(file_path, content)

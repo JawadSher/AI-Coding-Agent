@@ -15,6 +15,7 @@ from ..config import (
     TOOL_OUTPUT_MAX_CHARS,
 )
 from ..modes import normalize_mode
+from ..tools.change_tracker import ChangeJournal
 
 
 def call_signature(name: str, arguments: dict[str, Any]) -> str:
@@ -44,6 +45,9 @@ class AgentSession:
     deleted_paths: list[str] = field(default_factory=list)
     inspected_files: list[str] = field(default_factory=list)
     denials: list[str] = field(default_factory=list)
+    git_inspected: bool = False
+    git_status_summary: str = ""
+    change_journal: ChangeJournal = field(default_factory=ChangeJournal)
     context_compactions: int = 0
     context_tokens: int = 0
     cancelled: bool = False
@@ -66,3 +70,7 @@ class AgentSession:
             self.repeated_calls[call_signature(name, arguments)]
             > self.max_repeated_calls
         )
+
+    def rollback_changes(self) -> dict[str, Any]:
+        """Undo this session's tracked changes without overwriting user work."""
+        return self.change_journal.rollback()

@@ -47,19 +47,22 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - One-time human approval per run
 - Centralized permission and approval engine (`permissions/`: `allow` / `ask` / `deny` decisions, `ask` / `auto` / `readonly` modes, configurable rules, secret-file and protected-path denials, saved rules, session approvals)
 - Agent modes (`build` / `plan` / `explore` / `review`) enforced in the permission engine and runtime, with mode-specific tool surfaces and read-only restrictions
-- Centralized tool registry with JSON schemas, permission categories, risk classifications, and functional tool groups for all 25 tools
-- Dynamic LLM tool-loop with schema validation, permission gating, and a curated 10-tool starter set
+- Centralized tool registry with JSON schemas, permission categories, risk classifications, and functional tool groups for all 29 tools
+- Dynamic LLM tool-loop with schema validation, permission gating, and a curated 13-tool starter set (including read-only Git inspection)
 - Runtime safeguards: step/call limits, repeated-call and doom-loop detection, output truncation, and parallel read-only calls
 - Project discovery (languages, frameworks, package managers, important directories, test/build commands, Git status)
 - Relevant-code retrieval (symbol search, small code sections, imports/local dependencies) instead of dumping the project
 - Project instructions (`AGENTS.md` / `CLAUDE.md` / `README.md`) and `@file` mentions in context
 - Token-budgeted context assembly with conversation compaction and tool-output management
 - Automatic investigation of the complete target file
-- Strict approved-project path boundaries
+- Strict approved-project path boundaries, including traversal and symlink/junction escape prevention
 - Targeted text, line, insertion, and file creation operations
 - LLM-decided approval stages for create, edit, insert, replace, and delete operations, with diff previews
-- Pre-write syntax validation
-- Automatic backup creation before edits
+- Pre-write and post-write syntax validation with byte-exact restore on failure
+- Encoding/BOM and line-ending preservation for edits
+- Automatic numbered backup creation before edits
+- Session-scoped change journal with conflict-aware reverse rollback
+- Read-only Git status/diff/log tools plus approval-gated, session-verified `git_restore`
 - Python formatting with Black
 - Optional C/C++ syntax and formatting support
 - Controlled retry limit
@@ -171,12 +174,16 @@ coding-agent/
 │       │   ├── edges.py
 │       │   └── nodes.py
 │       └── tools/
+│           ├── change_tracker.py
 │           ├── edit_ops.py
 │           ├── file_ops.py
 │           ├── formatting.py
+│           ├── git_ops.py
+│           ├── path_utils.py
 │           ├── project.py
 │           ├── registry.py
 │           ├── terminal.py
+│           ├── text_io.py
 │           └── web.py
 └── tests/
 ```
@@ -359,9 +366,9 @@ Non-build modes filter the tool definitions offered to the model, deny disallowe
 
 ### Tool Registry and Dynamic Agent Runtime
 
-All 25 tools are registered in [registry.py](/D:/Coding-Agent/src/coding_agent/tools/registry.py) with a unique name, description, JSON input schema, execution handler, permission category (`read` / `write` / `execute` / `destructive`), risk classification, functional category, and approval stage. The registry powers native LLM tool-calling, argument validation, permission classification, execution, and result normalization — adding a tool is a one-line registration.
+All 29 tools are registered in [registry.py](/D:/Coding-Agent/src/coding_agent/tools/registry.py) with a unique name, description, JSON input schema, execution handler, permission category (`read` / `write` / `execute` / `destructive`), risk classification, functional category, and approval stage. The registry powers native LLM tool-calling, argument validation, permission classification, execution, and result normalization — adding a tool is a one-line registration.
 
-Tools are grouped into functional categories (`project`, `files`, `search`, `editing`, `validation`, `execution`, `web`, `deletion`). The LLM sees a category-prefixed tool description plus a category-grouped catalog, so it can choose the right category before selecting a tool. `openai_tools(names=..., categories=...)` keeps the exposed surface small and extensible.
+Tools are grouped into functional categories (`project`, `files`, `search`, `editing`, `validation`, `execution`, `git`, `web`, `deletion`). The LLM sees a category-prefixed tool description plus a category-grouped catalog, so it can choose the right category before selecting a tool. `openai_tools(names=..., categories=...)` keeps the exposed surface small and extensible.
 
 Every call made through `REGISTRY.execute()` returns one normalized envelope:
 
@@ -379,7 +386,17 @@ The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtim
 - `tool_executor.py` — validates each tool name/arguments, enforces the project path boundary, classifies the call with the permission engine, requests approval when needed, executes authorized tools through the registry, and forwards the normalized result to the model.
 - `session.py` — per-run conversation, counters, repeated-call detection, and change tracking.
 
-The model is offered a curated 10-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `create_file`, `replace_text`, `run_tests`, `run_command`) in Build mode. Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode, and the runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation; otherwise it falls back to the classic proposal/approval flow (non-build modes route directly to the proposal/final report and never apply changes). Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
+The model is offered a curated 13-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `create_file`, `replace_text`, `run_tests`, `run_command`) in Build mode. Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode, and the runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation; otherwise it falls back to the classic proposal/approval flow (non-build modes route directly to the proposal/final report and never apply changes). Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
+
+### File Safety, Encoding, and Rollback
+
+All file, search, project, formatting, and Git paths are resolved through `tools/path_utils.resolve_project_path` against the approved project root. Traversal (`..`), outside absolute paths, and symlink/junction escapes are rejected; search and structure traversal skip reparse-point escapes, and deleting a symlink removes the link without touching its target.
+
+Before an existing file is modified or deleted, a safety copy is written next to it as `<name>.coding-agent.bak` (numbered `.coding-agent.N.bak` when an earlier backup exists, so backups are never overwritten). Edits return a unified diff and show it in approval prompts. `tools/text_io.py` preserves UTF-8 with or without BOM, UTF-16/UTF-32 BOM files, and legacy cp1252/latin-1 fallbacks, along with the original newline style. Proposed content is syntax-validated before writing; after writing (and any formatter pass), syntax is validated again and the exact previous bytes are restored if validation fails. Validation failures are reported in tool results and in the final report.
+
+A session-scoped `ChangeJournal` (`tools/change_tracker.py`) records exact before/after bytes and metadata for every create, modify, and delete. Rollback runs in reverse order, is exposed through `rollback_changes(state)` and `AgentSession.rollback_changes()`, and refuses to overwrite files changed by the user after the agent wrote them, reporting conflicts instead. If an approved apply batch fails partway through, changes from that batch are rolled back automatically. The final report lists tracked changes, validation errors, and this rollback strategy.
+
+Git integration lives in `tools/git_ops.py`. `git_status`, `git_diff`, and `git_log` are read-only inspection tools (Git is invoked with argument lists, never a shell) and are part of the starter set. Before any mutating tool runs in a dirty repository, the runtime requires a successful Git inspection (`git_status`/`git_diff`) and returns a `git_inspection_required` denial until the existing user changes have been inspected; clean repositories are recognized automatically. `git_restore` requires approval, targets one explicit project file, refuses to restore an entire project, and refuses to discard changes not made by the current agent session unless the caller explicitly passes `allow_unrelated=True`. The agent is instructed never to commit, push, or discard unrelated user changes automatically, and no Git tool commits or pushes.
 
 ### Context Engineering
 
@@ -407,7 +424,7 @@ When you ask the agent to delete a file, a folder, or the whole project, it prop
 | Folder and its contents (`DELETE_PATH`) | Type `DELETE` |
 | Entire project folder (`DELETE_PATH` on `.`) | Type `DELETE <project-folder-name>` |
 
-Before asking, the agent shows a deletion preview: file/folder counts, total size, and the paths that will be removed. A backup is always kept next to the target as `<name>.coding-agent.bak` before removal, so a deletion can be undone by renaming the backup back. Deletions are restricted to the approved project directory — paths outside it are refused — and symlinks are removed as links without following their targets.
+Before asking, the agent shows a deletion preview: file/folder counts, total size, and the paths that will be removed. A backup is always kept next to the target as `<name>.coding-agent.bak` before removal (numbered if an earlier backup already exists), so a deletion can be undone by renaming the backup back. Deletions are restricted to the approved project directory — paths outside it are refused — and symlinks are removed as links without following their targets. Successful deletions are also recorded in the session change journal so `rollback_changes()` can restore exact original bytes without overwriting later user work.
 
 Example requests:
 
@@ -479,18 +496,20 @@ Then enter:
 
 The agent is designed with the following constraints:
 
-- Filesystem operations are restricted to the approved project scope.
-- Path traversal outside the project is rejected, including for tool calls proposed by the LLM.
+- Filesystem operations are restricted to the approved project scope; paths are resolved against that root and traversal or symlink/junction escapes are rejected for reads, searches, writes, and deletes.
 - Every LLM tool call is schema-validated and classified by the permission engine before execution; denied or rejected calls are returned as structured results, never executed.
 - Source and web content are treated as untrusted.
 - API secrets are loaded only from environment variables.
 - API keys are never written into generated files or committed logs.
 - File edits require explicit run-level approval.
-- Existing code is backed up before targeted writes.
-- Deletions require a preview plus confirmation scaled to the target (typed `DELETE` for folders, `DELETE <project-name>` for the whole project), and a `<name>.coding-agent.bak` backup is kept before removal.
-- Proposed content is syntax-validated before it is written.
+- Existing code is backed up before targeted writes or deletes; backups use numbered names rather than overwriting earlier copies.
+- Deletions require a preview plus confirmation scaled to the target (typed `DELETE` for folders, `DELETE <project-name>` for the whole project), and a `<name>.coding-agent.bak` backup is kept before removal; symlinks are removed as links without touching their targets.
+- Proposed content is syntax-validated before it is written and validated again after writing; failures restore the previous bytes and are reported.
+- Edits preserve existing file encoding, BOM, and line-ending conventions.
+- Exact session changes are tracked for reverse rollback, which reports conflicts instead of overwriting later user edits.
+- In a dirty Git repository, mutating tools require prior Git inspection; unrelated user changes are never automatically discarded, committed, or pushed.
 - No full-file regeneration is used for small fixes.
-- Dependency installation and destructive commands require separate approval.
+- Dependency installation and destructive commands require separate approval; `git commit`, `push`, `merge`, `rebase`, and `tag` commands are treated as potentially destructive.
 - Lockfiles and dependency versions are not modified unless explicitly necessary.
 
 ---
@@ -521,7 +540,7 @@ uv run black src main.py tests
 
 ### Dynamic Loop Starter Set
 
-Exposed to the LLM in the dynamic runtime: `list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `create_file`, `replace_text`, `run_tests`, `run_command`.
+Exposed to the LLM in the dynamic runtime: `list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `create_file`, `replace_text`, `run_tests`, `run_command`. `git_restore` is registered and approval-gated but intentionally excluded from the default starter set.
 
 Tools are categorized so the model can choose a category before a specific tool:
 
@@ -533,8 +552,18 @@ Tools are categorized so the model can choose a category before a specific tool:
 | `editing` | `get_file_diff`, `replace_text`, `replace_lines`, `insert_lines`, `create_file` |
 | `validation` | `detect_language`, `validate_syntax`, `check_python_syntax`, `check_source_syntax` |
 | `execution` | `run_command`, `run_tests` |
+| `git` | `git_status`, `git_diff`, `git_log`, `git_restore` |
 | `web` | `tavily_search` |
 | `deletion` | `preview_delete`, `delete_file`, `delete_directory`, `delete_path` |
+
+### Git Integration
+
+- `git_status` — read-only branch and working-tree summary (staged, unstaged, untracked, clean).
+- `git_diff` — read-only unified diff for the project or one file, with optional staged/context arguments.
+- `git_log` — read-only recent commit history, optionally filtered to one file.
+- `git_restore` — destructive, approval-gated restore of one explicit project file from the Git index. It refuses whole-project restores and refuses to discard changes not provably made by the current agent session unless `allow_unrelated=True` is explicitly supplied with user approval.
+
+Git tools validate paths through the approved project root, reject `.git` internals, invoke Git with explicit argument lists (no shell), and never commit or push.
 
 ### Project Exploration
 

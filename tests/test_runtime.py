@@ -75,12 +75,16 @@ class RegistryValidationTests(unittest.TestCase):
         tools = REGISTRY.openai_tools(names=STARTER_TOOL_NAMES)
         names = [tool["function"]["name"] for tool in tools]
         self.assertEqual(names, list(STARTER_TOOL_NAMES))
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 13)
         self.assertIn("read_file", names)
         self.assertIn("create_file", names)
         self.assertIn("run_tests", names)
+        self.assertIn("git_status", names)
+        self.assertIn("git_diff", names)
+        self.assertIn("git_log", names)
         self.assertNotIn("delete_path", names)
         self.assertNotIn("replace_lines", names)
+        self.assertNotIn("git_restore", names)
 
     def test_validate_arguments_reports_schema_violations(self) -> None:
         spec = REGISTRY.get("read_file")

@@ -40,7 +40,7 @@
 | 7 | Phase 4 — Permission and Approval Engine | done | Replaced `permissions.py` with `permissions/` (`rules.py`, `engine.py`, `approval.py`, `__init__.py`) while preserving legacy imports. Central `PermissionEngine` returns structured `allow`/`ask`/`deny` decisions with rule/reason; hard security checks (project boundary, secret files, protected paths, dangerous commands) run first and cannot be overridden by mode, overrides, saved rules, session approvals, or LLM-supplied risk. Configurable `PermissionRules` (secret policy, protected dirs, command risk classes, safe validation commands, per-tool overrides, JSON `PermissionRuleStore`); env vars `CODING_AGENT_SECRET_FILE_POLICY` and `CODING_AGENT_PERMISSION_RULES_PATH`. One `ApprovalManager` prompt shows tool, description, operation, target, arguments/command, risk, reason, diff/deletion preview; supports yes/no/always + typed deletion confirmations. Runtime executes every tool call through the engine and returns structured denials; graph `request_approval` validates arguments and records receipts, `apply_changes` re-evaluates permissions and refuses missing receipts or denied ops. Added `tests/test_permission_engine.py` (17 tests). 140 tests passing. |
 | 8 | Phase 5 — Project Context Engineering | done | Replaced `context.py` with `context/` (`project.py`, `instructions.py`, `retrieval.py`, `compaction.py`, `__init__.py`) preserving old imports. Project discovery detects root, languages, frameworks, package managers, config files, structure, important directories, test/build commands, and read-only Git status. Instructions support AGENTS/CLAUDE/.cursorrules/Copilot/README and are explicitly untrusted (never override security). Retrieval extracts request symbols/paths, returns small code sections + definitions/imports and follows local dependencies instead of reading every file. `@mentions` are bounded to the project and skip secret files. Compaction tracks token usage, bounds tool outputs, and summarizes older runtime turns while preserving system prompt, original request, recent turns, user constraints, inspected/changed files, pending operations, approvals, tests, and execution status. Graph stores a typed project profile, retrieved code, inspected files, context tokens, and compaction count; prompts include discovery/retrieval; final report/events log context size. Added `tests/test_context_engineering.py` (13 tests). 153 tests passing. |
 | 9 | Phase 6 — Agent Modes (Build/Plan/Explore/Review) | done | Added `modes.py` with `build`, `plan`, `explore`, and `review` agent modes (separate from `ask`/`auto`/`readonly` permission modes). Each mode defines its model-facing tool surface, allowed permissions/capabilities, execution scope, and prompt guidance. Build keeps the 10-tool starter set and existing permission/approval behavior; Plan/Explore use read-only/static-check tools and deny all writes/destructive actions/execution; Review allows read-only tools plus `run_tests` and safe validation commands (`git status`/`diff`/`log`/`show`/`branch`, tests, linters, type checks). Enforced in `PermissionEngine`/`PermissionPolicy` (rule `agent_mode`, before overrides/session/saved rules), again in the runtime executor (structured `mode_restricted` denial) with offered-tool filtering in `run_agent_loop` and `AgentSession.agent_mode`, and in the graph: non-build modes skip the approval prompt, route around `request_approval`/`apply_changes`, refuse edit generation/application, preserve the mode across tasks, and report mode output. Added `CODING_AGENT_MODE`, CLI initial state, and `AgentState.agent_mode`. Added `tests/test_agent_modes.py` (25 tests). 178 tests passing. |
-| 10 | Phase 7 — File Operations & Change Safety + Git tools | partial | Path validation, backups (`.coding-agent.bak`), syntax validation, diffs exist in `tools/edit_ops.py`. Gaps vs spec: no `git_status`/`git_diff`/`git_log`/`git_restore` tools, no encoding/line-ending preservation guarantee, no session-scoped rollback (backup only). |
+| 10 | Phase 7 — File Operations & Change Safety + Git tools | done | Added strict approved-root path resolution with traversal and symlink/junction escape rejection (`tools/path_utils.py`), encoding/BOM/newline-preserving atomic I/O (`tools/text_io.py`), numbered backups, pre-write diffs, pre/post syntax validation with byte-exact restore on failure (`tools/edit_ops.py`), and a session `ChangeJournal` (`tools/change_tracker.py`) with conflict-aware reverse rollback and partial-apply-batch rollback. Final reports list validation errors, tracked changes, and rollback strategy. Added read-only `git_status`/`git_diff`/`git_log` and approval-gated session-verified `git_restore` (`tools/git_ops.py`); starter set is now 13 tools including Git inspection; runtime requires Git inspection before mutating a dirty repo; never auto-commits/pushes/discards unrelated changes. Added `tests/test_file_safety.py` (17 tests) and `tests/test_git_ops.py` (14 tests). 209 tests passing (2 skipped: file symlink privilege unavailable). |
 | 11 | Phase 8 — Verification and Recovery lifecycle | partial | `validate_changes` node exists (syntax checks, tests, direct execution, retry limit). Gaps vs spec: no lint/format verification step, no diff inspection in verification, no structured recovery loop beyond retry-to-propose. |
 
 ## Baseline (state before this tracker was created)
@@ -320,3 +320,70 @@ foundations; close the listed gaps.
   `compileall` clean; changed files formatted with Black.
 - **Next step: Phase 7 — Improve File Operations and Change Safety + Git tools**
   (row 10; not started in this session).
+
+### 2026-12-15 — Step 9 (Phase 7) completed
+
+- Hardened path handling: `tools/path_utils.py` adds `resolve_project_path`
+  (strict approved-root resolution with traversal and symlink/junction escape
+  checks, optional `follow_symlinks=False` for deleting links without touching
+  targets) while keeping legacy `resolve_path`/`validate_target` for direct
+  callers. `file_ops.py`, `project.py`, `edit_ops.py`, `formatting.py`,
+  `terminal.py`, and the graph runtime now resolve against the project root;
+  search/structure traversal skips escapes; `get_project_structure` never
+  follows symlinks.
+- Added encoding/line-ending safety (`tools/text_io.py`): detects UTF-8 with
+  or without BOM, UTF-16/UTF-32 BOM, and cp1252/latin-1 fallback; edits operate
+  on LF-normalized text in memory and write back with the original encoding,
+  BOM, and newline style using atomic replacement. `edit_ops.py` creates
+  numbered backups (never overwriting earlier `.coding-agent.bak` copies),
+  returns a unified diff, validates syntax before writing, re-validates after
+  writing/formatting, restores exact original bytes on post-write failure,
+  and refuses modification when a backup cannot be created.
+- Added session change tracking (`tools/change_tracker.py`): exact
+  before/after bytes, action (`created`/`modified`/`deleted`), backups, and
+  directory/symlink metadata recorded by edit/delete tools and runtime calls.
+  `ChangeJournal.rollback()` undoes changes in reverse order and reports
+  conflicts instead of overwriting files changed by the user afterward;
+  successful/conflicted entries reconcile journal state. `AgentSession`
+  exposes `rollback_changes()`; graph `apply_changes` runs in a journal
+  context, rolls back only its own failed batch, records validation errors,
+  and resets/retains session fields appropriately; `prepare_next_task` keeps
+  the journal across sub-tasks; `final_report` reports validation errors,
+  tracked changes, and the rollback strategy. `cli.create_initial_state()` and
+  `AgentState` include the Phase 7 fields.
+- Added safe Git integration (`tools/git_ops.py` + registry):
+  - `git_status`, `git_diff`, `git_log` are read-only, project-scoped, reject
+    `.git` internals and path escapes, and invoke Git with explicit argument
+    lists (no shell).
+  - `git_restore` is destructive/approval-gated, requires one explicit file,
+    refuses whole-project restores, refuses to discard changes not provably
+    made by the current agent session unless `allow_unrelated=True`, and
+    records its action in the session journal. Agent-created untracked files
+    are only removed when untouched since the agent wrote them; agent edits to
+    pre-existing user changes are refused.
+  - Runtime gates mutating tools in a dirty repository behind successful Git
+    inspection (`git_inspection_required` denial until `git_status`/`git_diff`
+    succeed; clean repositories are marked inspected automatically). Agent
+    loop provides an `Existing Git state` summary and changed paths in the
+    prompt; Build/system prompts require inspecting user changes and forbid
+    automatic commit/push/discard of unrelated work.
+  - Git commit/push/merge/rebase/tag commands are classified as potentially
+    destructive; the starter tool set is now 13 tools (added `git_status`,
+    `git_diff`, `git_log`; `git_restore` intentionally excluded from starter).
+  - Added encoding-aware approval diffs for text edits and a `git_restore`
+    approval preview; fixed side-effect tracking for `already_clean` restores.
+- Restored the intentionally buggy `dummy-project/` sample as needed.
+- Added `tests/test_file_safety.py` (17 tests: traversal/symlink/junction
+  boundaries, symlink deletion, invalid/missing targets, numbered backups,
+  diffs, UTF-8 BOM/CRLF, UTF-16 BOM, cp1252/latin-1, post-write syntax restore,
+  journal reverse rollback, conflict preservation, runtime rollback, failed
+  apply batch rollback, final report) and `tests/test_git_ops.py` (14 tests:
+  status/diff/log, path/`.git` restrictions, no-shell invocation, restore
+  refusals/no-op, session-verified restore and journal tracking, dirty-repo
+  runtime gate, clean auto-inspection, approval preview, side-effect tracking).
+- Updated `README.md`, `docs/architecture-assessment.md`, and this tracker.
+- Tests: `uv run python -m unittest discover -s tests` -> **209 passing**
+  (2 skipped: file symlink creation unavailable without privileges).
+  `compileall` clean; changed files formatted with Black.
+- **Next step: Phase 8 — Improve Verification and Recovery** (row 11; not
+  started in this session).

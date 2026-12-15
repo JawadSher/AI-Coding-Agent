@@ -83,6 +83,7 @@ POTENTIALLY_DESTRUCTIVE_PATTERNS: tuple[str, ...] = (
     r"\bgit\s+clean\b",
     r"\bgit\s+checkout\s+--\b",
     r"\bgit\s+restore\b",
+    r"\bgit\s+(?:commit|push|merge|rebase|tag)\b",
     r"\bgit\s+push\b.*(?:--force|-f\b)",
     r"\bgit\s+branch\b.*(?:-D\b|--delete\s+--force)",
     r"\btruncate\b",

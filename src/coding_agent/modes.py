@@ -27,7 +27,8 @@ REVIEW = "review"
 
 AGENT_MODES: tuple[str, ...] = (BUILD, PLAN, EXPLORE, REVIEW)
 
-# Read-only project/file/search tools shared by the non-build modes.
+# Read-only project/file/search/Git inspection tools shared by the non-build
+# modes.
 _READ_TOOL_NAMES: tuple[str, ...] = (
     "list_directory",
     "find_files",
@@ -39,6 +40,9 @@ _READ_TOOL_NAMES: tuple[str, ...] = (
     "search_project",
     "find_function_or_class",
     "detect_language",
+    "git_status",
+    "git_diff",
+    "git_log",
 )
 
 _STATIC_CHECK_TOOL_NAMES: tuple[str, ...] = (
@@ -89,10 +93,13 @@ class AgentMode:
 
 _BUILD_PROMPT = (
     "Agent mode: build.\n"
-    "You may read and search code, create or edit files, run tests, and inspect "
-    "diffs. Every write, destructive operation, and command remains subject to "
-    "the runtime permission policy and user approval; denied calls must not be "
-    "retried with different arguments."
+    "You may read and search code, inspect Git status/diffs/history, create or "
+    "edit files, run tests, and inspect diffs. Before modifying files in a Git "
+    "repository, inspect existing user changes (git_status/git_diff) and "
+    "preserve unrelated work. Every write, destructive operation, and command "
+    "remains subject to the runtime permission policy and user approval; "
+    "denied calls must not be retried with different arguments. Never commit, "
+    "push, or discard unrelated changes without explicit user authorization."
 )
 
 _PLAN_PROMPT = (

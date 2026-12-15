@@ -52,6 +52,10 @@ class RegistryTests(unittest.TestCase):
             "delete_file",
             "delete_directory",
             "delete_path",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "git_restore",
         }
         self.assertEqual(set(REGISTRY.names()), expected)
 
@@ -142,6 +146,7 @@ class RegistryTests(unittest.TestCase):
                 "search",
                 "editing",
                 "execution",
+                "git",
             },
         )
         for spec in starter:

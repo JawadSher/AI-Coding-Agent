@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,9 @@ from ..permissions import (
     PermissionPolicy,
 )
 from ..tool_calls import normalize_raw_arguments, parse_tool_arguments
-from ..tools import edit_ops
+from ..tools import edit_ops, git_ops
+from ..tools.path_utils import resolve_project_path
+from ..tools.text_io import normalize_newlines, read_text_file
 from ..tools.registry import (
     ToolRegistry,
     ToolSpec,
@@ -33,7 +36,15 @@ from ..tools.registry import (
 from .session import AgentSession
 
 _DELETE_TOOLS = {"delete_file", "delete_path", "delete_directory"}
-_WRITE_TOOLS = {"create_file", "replace_text", "replace_lines", "insert_lines"}
+_WRITE_TOOLS = {
+    "create_file",
+    "replace_text",
+    "replace_lines",
+    "insert_lines",
+    "git_restore",
+}
+_MUTATING_TOOLS = _WRITE_TOOLS | _DELETE_TOOLS
+_GIT_INSPECTION_TOOLS = {"git_status", "git_diff"}
 
 # Kept as an internal alias so existing call sites stay readable; the canonical
 # result envelope helpers now live in the centralized tool registry.
@@ -182,7 +193,7 @@ def _approval_context(
     spec: ToolSpec, arguments: dict[str, Any], project_dir: str
 ) -> tuple[dict[str, Any] | None, str]:
     """Build optional deletion preview and diff text for an approval prompt."""
-    if spec.name in _DELETE_TOOLS or spec.risk == "destructive":
+    if spec.name in _DELETE_TOOLS:
         path = str(arguments.get("path", "")).strip()
         if path:
             preview = edit_ops.preview_delete(path, base=project_dir)
@@ -198,25 +209,67 @@ def _approval_context(
             path = str(arguments.get("path", "")).strip()
             old_text = str(arguments.get("old_text", ""))
             new_text = str(arguments.get("new_text", ""))
-            target = Path(path)
-            if not target.is_absolute():
-                target = Path(project_dir) / target
+            target, error = resolve_project_path(path, project_dir)
+            if error or target is None:
+                return {"_error": error or "Invalid target path."}, ""
             if target.is_file():
-                original = target.read_text(encoding="utf-8")
-                proposed = original.replace(old_text, new_text)
+                original = read_text_file(target).text
+                proposed = original.replace(
+                    normalize_newlines(old_text), normalize_newlines(new_text)
+                )
+                result = edit_ops.get_file_diff(path, proposed, base=project_dir)
+                return None, str(result.get("diff") or "")
+
+        if spec.name == "replace_lines":
+            path = str(arguments.get("path", "")).strip()
+            target, error = resolve_project_path(path, project_dir)
+            if error or target is None:
+                return {"_error": error or "Invalid target path."}, ""
+            if target.is_file():
+                original = read_text_file(target).text
+                lines = original.splitlines(keepends=True)
+                start = max(1, int(arguments.get("start_line", 1)))
+                end = min(len(lines), int(arguments.get("end_line", len(lines))))
+                if start <= end:
+                    replacement = normalize_newlines(
+                        str(arguments.get("new_content", ""))
+                    ).splitlines(keepends=True)
+                    if replacement and not replacement[-1].endswith("\n"):
+                        replacement[-1] += "\n"
+                    proposed = "".join(lines[: start - 1] + replacement + lines[end:])
+                    result = edit_ops.get_file_diff(path, proposed, base=project_dir)
+                    return None, str(result.get("diff") or "")
+
+        if spec.name == "insert_lines":
+            path = str(arguments.get("path", "")).strip()
+            target, error = resolve_project_path(path, project_dir)
+            if error or target is None:
+                return {"_error": error or "Invalid target path."}, ""
+            if target.is_file():
+                original = read_text_file(target).text
+                lines = original.splitlines(keepends=True)
+                insert_at = max(
+                    1, min(int(arguments.get("line_number", 1)), len(lines) + 1)
+                )
+                insertion = normalize_newlines(
+                    str(arguments.get("content", ""))
+                ).splitlines(keepends=True)
+                if insertion and not insertion[-1].endswith("\n"):
+                    insertion[-1] += "\n"
+                proposed = "".join(
+                    lines[: insert_at - 1] + insertion + lines[insert_at - 1 :]
+                )
                 result = edit_ops.get_file_diff(path, proposed, base=project_dir)
                 return None, str(result.get("diff") or "")
 
         if spec.name == "create_file":
             path = str(arguments.get("path", "")).strip()
-            content = str(arguments.get("content", ""))
+            content = normalize_newlines(str(arguments.get("content", "")))
             if path:
-                target = Path(path)
-                if not target.is_absolute():
-                    target = Path(project_dir) / target
-                original = (
-                    target.read_text(encoding="utf-8") if target.is_file() else ""
-                )
+                target, error = resolve_project_path(path, project_dir)
+                if error or target is None:
+                    return {"_error": error or "Invalid target path."}, ""
+                original = read_text_file(target).text if target.is_file() else ""
                 diff = difflib.unified_diff(
                     original.splitlines(keepends=True),
                     content.splitlines(keepends=True),
@@ -225,6 +278,46 @@ def _approval_context(
                     lineterm="",
                 )
                 return None, "".join(diff)
+
+        if spec.name == "git_restore":
+            path = str(arguments.get("path", "")).strip()
+            target, error = resolve_project_path(
+                path, project_dir, follow_symlinks=False
+            )
+            if error or target is None:
+                return {"_error": error or "Invalid restore target."}, ""
+            base_root = Path(project_dir).expanduser().resolve()
+            if target == base_root:
+                return {
+                    "_error": "Refusing to restore the whole project with git_restore."
+                }, ""
+            try:
+                relative = target.relative_to(base_root).as_posix()
+            except ValueError:
+                return {"_error": "Restore target is outside the project."}, ""
+            status = git_ops.git_status(project_dir)
+            if not status.get("success"):
+                return {
+                    "_error": status.get("error")
+                    or "Git status is unavailable for git_restore."
+                }, ""
+            diff_result = git_ops.git_diff(project_dir, path=relative)
+            diff = (
+                str(diff_result.get("diff") or "") if diff_result.get("success") else ""
+            )
+            if not diff:
+                matching = [
+                    line
+                    for line in status.get("changes", [])
+                    if line[3:].strip() == relative
+                ]
+                status_note = matching[0] if matching else "No working-tree changes."
+                diff = (
+                    f"Git restore target: {relative}\n"
+                    f"Status: {status_note}\n"
+                    "Restoring resets this file to the Git index content."
+                )
+            return None, diff
     except Exception:  # noqa: BLE001 - preview is best-effort
         return None, ""
     return None, ""
@@ -258,6 +351,15 @@ def _record_side_effect(
     if call.name in _READ_TOOLS:
         if path not in session.inspected_files:
             session.inspected_files.append(path)
+    if call.name == "git_restore":
+        if raw.get("already_clean"):
+            return
+        if raw.get("method") == "removed_agent_created_untracked_file":
+            if raw.get("success") and path not in session.deleted_paths:
+                session.deleted_paths.append(path)
+        elif path not in session.modified_files:
+            session.modified_files.append(path)
+        return
     if call.name in _WRITE_TOOLS and not raw.get("already_present"):
         if path not in session.modified_files:
             session.modified_files.append(path)
@@ -429,6 +531,50 @@ def execute_tool_call(
         )
         return _permission_denial(call, permission)
 
+    # Before modifying files in a Git repository, require that existing user
+    # changes have been inspected. A clean repository is marked inspected
+    # automatically; a dirty one requires git_status/git_diff first.
+    if spec.name in _MUTATING_TOOLS and not session.git_inspected:
+        snapshot = git_ops.git_status(project_dir)
+        if snapshot.get("success"):
+            summary = str(snapshot.get("summary") or "")
+            session.git_status_summary = summary
+            if snapshot.get("clean"):
+                session.git_inspected = True
+            else:
+                error = (
+                    "Existing user changes were detected in Git. Inspect them "
+                    "with git_status and git_diff before modifying files so "
+                    "unrelated work is preserved."
+                )
+                session.denials.append(f"{call.name}: git inspection required")
+                emit_event(
+                    "permission_decision",
+                    tool=call.name,
+                    risk=spec.risk,
+                    decision=DENY,
+                    rule="git_inspection_required",
+                    reason=error,
+                    step=session.step,
+                )
+                emit_event(
+                    "tool_result",
+                    tool=call.name,
+                    success=False,
+                    denied=True,
+                    rule="git_inspection_required",
+                    step=session.step,
+                )
+                return _error_envelope(
+                    call.name,
+                    error,
+                    denied=True,
+                    rule="git_inspection_required",
+                    error_type="git_inspection_required",
+                    git_status=summary,
+                    error_message=error,
+                )
+
     if permission.decision == ASK:
         preview, diff = _approval_context(spec, effective_arguments, project_dir)
         if preview and preview.get("_error"):
@@ -514,9 +660,13 @@ def execute_tool_call(
 
     started = time.perf_counter()
     try:
-        envelope = _dispatch_with_timeout(
-            registry, spec, effective_arguments, project_dir, timeout
+        journal_context = (
+            session.change_journal.active() if not spec.read_only else nullcontext()
         )
+        with journal_context:
+            envelope = _dispatch_with_timeout(
+                registry, spec, effective_arguments, project_dir, timeout
+            )
     except Exception as exc:  # noqa: BLE001 - tool failures never crash the loop
         duration_ms = int((time.perf_counter() - started) * 1000)
         error = f"Tool '{call.name}' failed: {exc}"
@@ -548,6 +698,8 @@ def execute_tool_call(
         step=session.step,
     )
     if envelope.get("success"):
+        if call.name in _GIT_INSPECTION_TOOLS:
+            session.git_inspected = True
         _record_side_effect(session, call, envelope.get("result"))
     return truncate_tool_result(envelope, session.max_output_chars)
 

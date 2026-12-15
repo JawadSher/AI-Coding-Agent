@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import edit_ops, file_ops, formatting, project, terminal, web
+from . import edit_ops, file_ops, formatting, git_ops, project, terminal, web
 
 # Permission categories control whether a call is a read, write, execute, or
 # destructive operation. The existing permission policy consumes these values.
@@ -48,6 +48,7 @@ CATEGORY_VALIDATION = "validation"
 CATEGORY_EXECUTION = "execution"
 CATEGORY_WEB = "web"
 CATEGORY_DELETION = "deletion"
+CATEGORY_GIT = "git"
 CATEGORY_GENERAL = "general"
 
 TOOL_CATEGORIES: tuple[str, ...] = (
@@ -57,6 +58,7 @@ TOOL_CATEGORIES: tuple[str, ...] = (
     CATEGORY_EDITING,
     CATEGORY_VALIDATION,
     CATEGORY_EXECUTION,
+    CATEGORY_GIT,
     CATEGORY_WEB,
     CATEGORY_DELETION,
 )
@@ -68,6 +70,7 @@ CATEGORY_DESCRIPTIONS: dict[str, str] = {
     CATEGORY_EDITING: "preview and apply targeted file changes",
     CATEGORY_VALIDATION: "check language and validate syntax before/after edits",
     CATEGORY_EXECUTION: "run tests and shell commands",
+    CATEGORY_GIT: "inspect Git status, diffs, and history; safely restore",
     CATEGORY_WEB: "search the web for external documentation",
     CATEGORY_DELETION: "preview and delete files, folders, or the project",
     CATEGORY_GENERAL: "uncategorized tools",
@@ -83,6 +86,9 @@ STARTER_TOOL_NAMES: tuple[str, ...] = (
     "search_project",
     "find_function_or_class",
     "get_file_diff",
+    "git_status",
+    "git_diff",
+    "git_log",
     "create_file",
     "replace_text",
     "run_tests",
@@ -667,12 +673,12 @@ def _build_registry() -> ToolRegistry:
         ToolSpec(
             name="detect_language",
             description="Detect a source language from a file extension or shebang.",
-            parameters=_schema({"path": _PATH_PROP}, ["path"]),
+            parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
             category=CATEGORY_VALIDATION,
             permission=PERMISSION_READ,
             risk=RISK_READ,
-            handler=lambda path: {
-                "language": formatting.detect_language(path),
+            handler=lambda path, base=None: {
+                "language": formatting.detect_language(path, base=base),
                 "error": None,
             },
             read_only=True,
@@ -683,7 +689,7 @@ def _build_registry() -> ToolRegistry:
             name="validate_syntax",
             description="Validate syntax of proposed content for a file before writing.",
             parameters=_schema(
-                {"path": _PATH_PROP, "content": {"type": "string"}},
+                {"path": _PATH_PROP, "content": {"type": "string"}, "base": _BASE_PROP},
                 ["path", "content"],
             ),
             category=CATEGORY_VALIDATION,
@@ -697,7 +703,7 @@ def _build_registry() -> ToolRegistry:
         ToolSpec(
             name="check_python_syntax",
             description="Check Python syntax of a file by compiling it.",
-            parameters=_schema({"path": _PATH_PROP}, ["path"]),
+            parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
             category=CATEGORY_VALIDATION,
             permission=PERMISSION_READ,
             risk=RISK_READ,
@@ -709,7 +715,7 @@ def _build_registry() -> ToolRegistry:
         ToolSpec(
             name="check_source_syntax",
             description="Check syntax for supported source languages.",
-            parameters=_schema({"path": _PATH_PROP}, ["path"]),
+            parameters=_schema({"path": _PATH_PROP, "base": _BASE_PROP}, ["path"]),
             category=CATEGORY_VALIDATION,
             permission=PERMISSION_READ,
             risk=RISK_READ,
@@ -746,6 +752,100 @@ def _build_registry() -> ToolRegistry:
             risk=RISK_READ,
             handler=edit_ops.preview_delete,
             read_only=True,
+        )
+    )
+
+    # -- Git inspection / safe restore --------------------------------------
+    add(
+        ToolSpec(
+            name="git_status",
+            description=(
+                "Inspect Git branch and working-tree changes in the approved "
+                "project before modifying files."
+            ),
+            parameters=_schema({"base": _BASE_PROP}, []),
+            category=CATEGORY_GIT,
+            permission=PERMISSION_READ,
+            risk=RISK_READ,
+            handler=git_ops.git_status,
+            read_only=True,
+        )
+    )
+    add(
+        ToolSpec(
+            name="git_diff",
+            description=(
+                "Inspect the Git diff of the project or one project file "
+                "(read-only, shows existing user changes)."
+            ),
+            parameters=_schema(
+                {
+                    "base": _BASE_PROP,
+                    "path": {
+                        "type": "string",
+                        "description": "Optional project-relative file path",
+                    },
+                    "staged": {"type": "boolean", "default": False},
+                    "context_lines": {"type": "integer", "default": 3},
+                },
+                [],
+            ),
+            category=CATEGORY_GIT,
+            permission=PERMISSION_READ,
+            risk=RISK_READ,
+            handler=git_ops.git_diff,
+            read_only=True,
+        )
+    )
+    add(
+        ToolSpec(
+            name="git_log",
+            description="Inspect recent Git commit history (read-only).",
+            parameters=_schema(
+                {
+                    "base": _BASE_PROP,
+                    "max_count": {"type": "integer", "default": 10},
+                    "path": {
+                        "type": "string",
+                        "description": "Optional project-relative file path",
+                    },
+                },
+                [],
+            ),
+            category=CATEGORY_GIT,
+            permission=PERMISSION_READ,
+            risk=RISK_READ,
+            handler=git_ops.git_log,
+            read_only=True,
+        )
+    )
+    add(
+        ToolSpec(
+            name="git_restore",
+            description=(
+                "Restore one explicit project file from the Git index. "
+                "Refuses to discard changes not made by the current agent "
+                "session unless explicitly allowed; requires approval."
+            ),
+            parameters=_schema(
+                {
+                    "base": _BASE_PROP,
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "Explicit project-relative file path to restore; "
+                            "restoring the whole project is refused"
+                        ),
+                    },
+                    "allow_unrelated": {"type": "boolean", "default": False},
+                },
+                ["path"],
+            ),
+            category=CATEGORY_GIT,
+            permission=PERMISSION_DESTRUCTIVE,
+            risk=RISK_DESTRUCTIVE,
+            handler=git_ops.git_restore,
+            approval_stage="git_restore",
         )
     )
 

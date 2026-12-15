@@ -206,6 +206,12 @@ Gaps vs Phase 7 spec: writes always use UTF-8 and `\n` (no encoding/line-ending
 preservation); rollback = manual rename of `.bak` (no session-scoped undo);
 no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 
+> **Phase 7 update:** all Phase 7 gaps are closed — strict root/symlink path
+> resolution, encoding/newline/BOM preservation, pre- and post-write syntax
+> validation with restore on failure, numbered backups, pre-write diffs,
+> session-scoped conflict-aware rollback, and safe Git status/diff/log/restore
+> tools. See the Phase 7 update note below and `UPGRADE_PROGRESS.md` row 10.
+
 ## 9. Error handling, retry, and tests (verified)
 
 - **LLM errors:** transient retry with backoff (`llm.py`); nodes catch and
@@ -268,6 +274,31 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 > application, preserve the mode across tasks, and print the mode output in the
 > final report. See `UPGRADE_PROGRESS.md` row 9 and `tests/test_agent_modes.py`.
 
+> **Phase 7 update:** all gaps above are implemented. `tools/path_utils.py`
+> resolves every file/search/project/format/Git path against the approved
+> project root, rejecting traversal, outside absolute paths, and
+> symlink/junction escapes (`resolve_project_path`, `is_within_base`);
+> deletion preserves links and removes only the link itself. `tools/text_io.py`
+> preserves UTF-8/BOM, UTF-16/UTF-32 BOM, cp1252/latin-1 fallback, and newline
+> style with atomic writes. `tools/edit_ops.py` validates the target and
+> pre-write syntax, creates numbered backups without overwriting earlier
+> copies, returns a unified diff, re-validates after write/formatting and
+> restores exact previous bytes on post-write validation failure, and records
+> exact before/after bytes in the session `ChangeJournal`
+> (`tools/change_tracker.py`). Rollback runs in reverse order and reports
+> conflicts instead of overwriting later user edits; failed apply batches roll
+> back only their own changes; the final report shows validation errors,
+> tracked changes, and the rollback strategy. `tools/git_ops.py` adds
+> `git_status`, `git_diff`, `git_log`, and approval-gated `git_restore` using
+> argument-list subprocess calls, project-scoped path validation, `.git`
+> protection, and session-journal verification; whole-project restores and
+> discarding unrelated user changes are refused unless explicitly allowed.
+> The runtime blocks mutating tools in a dirty repository until Git inspection
+> succeeds, and the agent prompt forbids automatic commit/push or discarding
+> unrelated changes. `git commit`/`push`/`merge`/`rebase`/`tag` are classified
+> as potentially destructive. See `UPGRADE_PROGRESS.md` row 10,
+> `tests/test_file_safety.py`, and `tests/test_git_ops.py`.
+
 ## 11. Recommended implementation order (per upgrades.md)
 
 1. **Phase 1** — registry hardening: categories + curated starter set (W5),
@@ -282,7 +313,7 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 5. **Phase 5** — project detection (languages/frameworks/package managers/Git),
    conversation management + compaction (W7, W10).
 6. **Phase 6** (done) — agent modes with runtime-enforced tool filtering (W11).
-7. **Phase 7** — Git tools, encoding preservation, session rollback (W14).
+7. **Phase 7** (done) — Git tools, encoding preservation, session rollback (W14).
 8. **Phase 8** — verification lifecycle: diff inspection, lint/format,
    structured recovery (W12).
 

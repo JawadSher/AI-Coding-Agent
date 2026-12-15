@@ -78,10 +78,27 @@ class AgentState(BaseModel):
         default_factory=list,
         description="Files/folders deleted during this session (with backups)",
     )
+    change_journal: Any = Field(
+        default=None,
+        exclude=True,
+        description="Session-scoped change journal for safe rollback",
+    )
+    change_summary: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Compact summary of exact changes tracked for rollback",
+    )
+    rollback_result: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Result of the most recent rollback_changes call",
+    )
 
     # Testing and validation
     test_results: str | None = Field(
         default=None, description="Output from running tests"
+    )
+    validation_errors: list[str] = Field(
+        default_factory=list,
+        description="Syntax/validation failures reported for changed files",
     )
     validation_status: str = Field(
         default="pending", description="pending | passed | failed"
@@ -136,6 +153,10 @@ class AgentState(BaseModel):
     test_commands: list[str] = Field(default_factory=list)
     build_commands: list[str] = Field(default_factory=list)
     git_status: str = Field(default="", description="Read-only Git status summary")
+    git_inspected: bool = Field(
+        default=False,
+        description="Whether existing Git changes were inspected before editing",
+    )
     retrieved_code: list[dict[str, Any]] = Field(
         default_factory=list,
         description="Relevant code sections retrieved for the current request",

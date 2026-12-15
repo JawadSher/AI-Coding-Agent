@@ -39,7 +39,10 @@ from ..response_log import reset_response_log
 from ..runtime.agent_loop import run_agent_loop
 from ..state import AgentState
 from ..tools import edit_ops, file_ops, terminal, web
+from ..tools.change_tracker import ChangeJournal
+from ..tools.path_utils import resolve_project_path
 from ..tools.registry import REGISTRY, validate_tool_arguments
+from ..tools.text_io import normalize_newlines, read_text_file
 
 
 def append_task_summary(state: AgentState, summary: str) -> None:
@@ -118,24 +121,30 @@ def _operation_diff(operation: dict[str, Any], project_dir: str) -> str:
     path_part = str(operation.get("path", "")).strip()
     try:
         if op == "REPLACE_TEXT":
-            target = Path(path_part)
-            if not target.is_absolute():
-                target = Path(project_dir) / target
+            target, error = resolve_project_path(path_part, project_dir)
+            if error or target is None:
+                return ""
             if target.is_file():
-                original = target.read_text(encoding="utf-8")
+                original = read_text_file(target).text
                 proposed = original.replace(
-                    str(operation.get("old_text", "")),
-                    str(operation.get("new_text", "")),
+                    normalize_newlines(str(operation.get("old_text", ""))),
+                    normalize_newlines(str(operation.get("new_text", ""))),
                 )
                 return edit_ops.get_file_diff(
                     path_part, proposed, base=project_dir
                 ).get("diff", "")
         if op == "CREATE_FILE":
-            return edit_ops.get_file_diff(
-                path_part,
-                str(operation.get("content", "")),
-                base=project_dir,
-            ).get("diff", "")
+            content = normalize_newlines(str(operation.get("content", "")))
+            target, error = resolve_project_path(path_part, project_dir)
+            if error or target is None:
+                return ""
+            if target.is_file():
+                return edit_ops.get_file_diff(
+                    path_part,
+                    content,
+                    base=project_dir,
+                ).get("diff", "")
+            return edit_ops._make_diff("", content, path_part)
     except Exception:  # noqa: BLE001 - preview is best-effort
         return ""
     return ""
@@ -594,6 +603,14 @@ def agent_loop(state: AgentState) -> AgentState:
     state.agent_steps = result.steps
     state.context_compactions += result.context_compactions
     state.context_tokens = result.context_tokens
+    if getattr(result, "change_journal", None) is not None:
+        state.change_journal = result.change_journal
+    if getattr(result, "change_summary", None):
+        state.change_summary = list(result.change_summary)
+    if getattr(result, "git_status_summary", ""):
+        state.git_status = result.git_status_summary
+    if getattr(result, "git_inspected", False):
+        state.git_inspected = True
     for path in result.inspected_files:
         if path not in state.inspected_files:
             state.inspected_files.append(path)
@@ -1164,17 +1181,26 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
 
         project_dir = Path(state.project_directory or Path.cwd())
         path_part = str(operation.get("path", "")).strip()
-        target = Path(path_part)
-        if not target.is_absolute():
-            target = project_dir / target
-        target = target.resolve()
+        if not path_part:
+            append_task_summary(state, f"Skipped {op} with a missing target path.")
+            continue
+        follow = op not in {"DELETE_FILE", "DELETE_PATH"}
+        target, path_error = resolve_project_path(
+            path_part, project_dir, follow_symlinks=follow
+        )
+        if path_error or target is None:
+            append_task_summary(
+                state,
+                f"Skipped unsafe {op} target {path_part!r}: {path_error}",
+            )
+            continue
 
         # CREATE_FILE is idempotent: never ask for approval again after the
         # file and its content have already been created successfully.
         if op == "CREATE_FILE" and target.is_file():
             try:
-                existing = target.read_text(encoding="utf-8")
-                proposed = str(operation.get("content", ""))
+                existing = read_text_file(target).text
+                proposed = normalize_newlines(str(operation.get("content", "")))
                 if existing == proposed:
                     state.operation_status = "already_applied"
                     continue
@@ -1194,8 +1220,8 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
 
         if op == "INSERT_LINES" and target.is_file():
             try:
-                existing = target.read_text(encoding="utf-8")
-                content = str(operation.get("content", "")).strip()
+                existing = read_text_file(target).text
+                content = normalize_newlines(str(operation.get("content", ""))).strip()
                 if content and content in existing:
                     state.operation_status = "already_applied"
                     continue
@@ -1205,17 +1231,19 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
         # Replacements whose exact old_text is already gone were completed
         # in a previous pass. Do not present them for approval again.
         if op == "REPLACE_TEXT" and target.is_file():
-            old_text = str(operation.get("old_text", ""))
+            old_text = normalize_newlines(str(operation.get("old_text", "")))
             if old_text:
                 try:
-                    if old_text not in target.read_text(encoding="utf-8"):
+                    if old_text not in read_text_file(target).text:
                         continue
                 except OSError, UnicodeDecodeError:
                     pass
 
         # Deletion idempotency: a target that is already gone was deleted in
         # a previous pass. Never ask for deletion approval again.
-        if op in {"DELETE_FILE", "DELETE_PATH"} and not target.exists():
+        if op in {"DELETE_FILE", "DELETE_PATH"} and not (
+            target.exists() or target.is_symlink()
+        ):
             state.operation_status = "already_applied"
             continue
 
@@ -1257,102 +1285,156 @@ def apply_changes(state: AgentState) -> AgentState:
     print("\nApplying approved file operations...")
     policy = _policy(state)
 
+    journal = state.change_journal
+    if not isinstance(journal, ChangeJournal):
+        journal = ChangeJournal()
+    state.change_journal = journal
     operation_failed = False
-    for operation in operations:
-        if not isinstance(operation, dict):
-            continue
-        op = str(operation.get("operation", "")).strip().upper()
-        path_part = str(operation.get("path", "")).strip()
-        spec = REGISTRY.by_operation(op)
-        if spec is None:
-            result = {"success": False, "error": f"Unsupported operation: {op}"}
-        else:
-            arguments = _operation_arguments(operation)
-            validation_errors = validate_tool_arguments(spec, arguments)
-            if validation_errors:
-                result = {
-                    "success": False,
-                    "tool": spec.name,
-                    "error": (
-                        f"Invalid arguments for {spec.name}: "
-                        + "; ".join(validation_errors)
-                    ),
-                    "invalid_arguments": validation_errors,
-                    "error_type": "invalid_arguments",
-                }
+    journal_start = len(journal.changes)
+    prior_modified = list(state.modified_files)
+    prior_deleted = list(state.deleted_paths)
+    journal_context = journal.active()
+    journal_context.__enter__()
+    try:
+        for operation in operations:
+            if not isinstance(operation, dict):
+                continue
+            op = str(operation.get("operation", "")).strip().upper()
+            path_part = str(operation.get("path", "")).strip()
+            spec = REGISTRY.by_operation(op)
+            if spec is None:
+                result = {"success": False, "error": f"Unsupported operation: {op}"}
             else:
-                permission = policy.evaluate(
-                    spec.name,
-                    spec.permission,
-                    arguments,
-                    project_dir=project_dir,
-                    operation=op,
-                    approval_stage=str(operation.get("approval_stage", "")).strip(),
-                    description=spec.description,
-                )
-                emit_event(
-                    "permission_decision",
-                    tool=spec.name,
-                    operation=op,
-                    decision=permission.decision,
-                    rule=permission.rule,
-                    reason=permission.reason,
-                    path=path_part,
-                )
-
-                if permission.decision == DENY:
-                    result = {
-                        "success": False,
-                        "tool": spec.name,
-                        "error": permission.reason,
-                        "denied": True,
-                        "permission": DENY,
-                        "decision": DENY,
-                        "rule": permission.rule,
-                        "error_type": "permission_denied",
-                    }
-                elif permission.decision == ASK and not _has_approval_receipt(
-                    state, spec.name, arguments
-                ):
+                arguments = _operation_arguments(operation)
+                validation_errors = validate_tool_arguments(spec, arguments)
+                if validation_errors:
                     result = {
                         "success": False,
                         "tool": spec.name,
                         "error": (
-                            f"Approval receipt missing for {op} on {path_part}; "
-                            "refusing to execute an unapproved operation."
+                            f"Invalid arguments for {spec.name}: "
+                            + "; ".join(validation_errors)
                         ),
-                        "denied": True,
-                        "permission": ASK,
-                        "decision": DENY,
-                        "rule": "approval_receipt_missing",
-                        "error_type": "permission_denied",
+                        "invalid_arguments": validation_errors,
+                        "error_type": "invalid_arguments",
                     }
                 else:
-                    emit_event(
-                        "tool_call", tool=spec.name, operation=op, path=path_part
+                    permission = policy.evaluate(
+                        spec.name,
+                        spec.permission,
+                        arguments,
+                        project_dir=project_dir,
+                        operation=op,
+                        approval_stage=str(operation.get("approval_stage", "")).strip(),
+                        description=spec.description,
                     )
-                    result = REGISTRY.execute(spec.name, arguments, base=project_dir)
-            emit_event(
-                "tool_result",
-                tool=spec.name,
-                operation=op,
-                success=bool(result.get("success")),
-                error=result.get("error"),
-                denied=bool(result.get("denied")),
-                rule=result.get("rule"),
-            )
+                    emit_event(
+                        "permission_decision",
+                        tool=spec.name,
+                        operation=op,
+                        decision=permission.decision,
+                        rule=permission.rule,
+                        reason=permission.reason,
+                        path=path_part,
+                    )
 
-        if result.get("success"):
-            if op in {"DELETE_FILE", "DELETE_PATH"}:
-                if path_part and path_part not in state.deleted_paths:
-                    state.deleted_paths.append(path_part)
-            elif path_part and path_part not in state.modified_files:
-                state.modified_files.append(path_part)
-        else:
-            operation_failed = True
-            state.execution_status = f"apply_error: {result.get('error')}"
+                    if permission.decision == DENY:
+                        result = {
+                            "success": False,
+                            "tool": spec.name,
+                            "error": permission.reason,
+                            "denied": True,
+                            "permission": DENY,
+                            "decision": DENY,
+                            "rule": permission.rule,
+                            "error_type": "permission_denied",
+                        }
+                    elif permission.decision == ASK and not _has_approval_receipt(
+                        state, spec.name, arguments
+                    ):
+                        result = {
+                            "success": False,
+                            "tool": spec.name,
+                            "error": (
+                                f"Approval receipt missing for {op} on {path_part}; "
+                                "refusing to execute an unapproved operation."
+                            ),
+                            "denied": True,
+                            "permission": ASK,
+                            "decision": DENY,
+                            "rule": "approval_receipt_missing",
+                            "error_type": "permission_denied",
+                        }
+                    else:
+                        emit_event(
+                            "tool_call", tool=spec.name, operation=op, path=path_part
+                        )
+                        result = REGISTRY.execute(
+                            spec.name, arguments, base=project_dir
+                        )
+                emit_event(
+                    "tool_result",
+                    tool=spec.name,
+                    operation=op,
+                    success=bool(result.get("success")),
+                    error=result.get("error"),
+                    denied=bool(result.get("denied")),
+                    rule=result.get("rule"),
+                )
+
+            if result.get("success"):
+                if op in {"DELETE_FILE", "DELETE_PATH"}:
+                    if path_part and path_part not in state.deleted_paths:
+                        state.deleted_paths.append(path_part)
+                elif path_part and path_part not in state.modified_files:
+                    state.modified_files.append(path_part)
+            else:
+                operation_failed = True
+                state.execution_status = f"apply_error: {result.get('error')}"
+                validation_error = result.get("validation")
+                if isinstance(validation_error, dict) and validation_error.get("error"):
+                    error_text = f"{path_part}: {validation_error.get('error')}"
+                else:
+                    error_text = f"{path_part}: {result.get('error')}"
+                if error_text not in state.validation_errors:
+                    state.validation_errors.append(error_text)
+    finally:
+        journal_context.__exit__(None, None, None)
+        state.change_summary = journal.summary()
 
     if operation_failed:
+        # A failed apply call must not leave part of the approved batch on
+        # disk. Roll back only the changes introduced by this call (leaving
+        # earlier session changes untouched) and report any conflict.
+        if len(journal.changes) > journal_start:
+            batch = ChangeJournal(changes=list(journal.changes[journal_start:]))
+            batch_result = batch.rollback()
+            journal.changes = list(journal.changes[:journal_start]) + list(
+                batch.changes
+            )
+            state.rollback_result = batch_result
+            state.change_summary = journal.summary()
+            if batch_result.get("success"):
+                state.modified_files = prior_modified
+                state.deleted_paths = prior_deleted
+                append_task_summary(
+                    state,
+                    "Rolled back partially applied changes from the failed "
+                    "apply batch.",
+                )
+            else:
+                conflict_count = len(batch_result.get("conflicts") or []) + len(
+                    batch_result.get("errors") or []
+                )
+                state.validation_errors.append(
+                    f"Partial rollback after apply failure reported "
+                    f"{conflict_count} conflict(s)/error(s)."
+                )
+                append_task_summary(
+                    state,
+                    "Apply failed and partial rollback could not undo every "
+                    "change; conflicts were preserved and reported.",
+                )
         return state
 
     state.execution_status = "changes_applied"
@@ -1374,6 +1456,7 @@ def validate_changes(state: AgentState) -> AgentState:
     """Run tests and syntax checks to validate the changes."""
     print("Validating the changes...")
     project_dir = state.project_directory or str(Path.cwd())
+    state.validation_errors = []
 
     # A deleted project root leaves nothing to validate.
     if not Path(project_dir).exists():
@@ -1395,8 +1478,11 @@ def validate_changes(state: AgentState) -> AgentState:
         if not resolved_path.exists():
             continue
         result = terminal.check_source_syntax(resolved_path)
-        if not result.get("valid"):
-            state.test_results = f"Syntax error in {file_path}: {result.get('error')}"
+        if result.get("valid") is False:
+            error_text = f"Syntax error in {file_path}: {result.get('error')}"
+            state.test_results = error_text
+            if error_text not in state.validation_errors:
+                state.validation_errors.append(error_text)
             state.validation_status = "failed"
             state.execution_status = "validation_failed"
             append_task_summary(
@@ -1428,6 +1514,9 @@ def validate_changes(state: AgentState) -> AgentState:
         else:
             state.validation_status = "failed"
             state.execution_status = "validation_failed"
+            state.validation_errors.append(
+                f"Project tests failed with return code {test_result.get('returncode')}."
+            )
             append_task_summary(
                 state, "Validation failed: project tests returned an error."
             )
@@ -1459,6 +1548,9 @@ def validate_changes(state: AgentState) -> AgentState:
             state.test_results = "\n\n".join(run_results)
             state.validation_status = "failed"
             state.execution_status = "validation_failed"
+            state.validation_errors.append(
+                f"Direct execution validation failed for {resolved_path}."
+            )
             append_task_summary(
                 state,
                 f"Direct execution validation failed for {resolved_path}.",
@@ -1477,6 +1569,57 @@ def validate_changes(state: AgentState) -> AgentState:
         "Validation passed: syntax/direct execution checks completed.",
     )
 
+    return state
+
+
+def rollback_changes(state: AgentState) -> AgentState:
+    """Undo the exact changes tracked for the current session/task.
+
+    Rollback restores only the content this session wrote, in reverse order,
+    and refuses to overwrite files the user changed afterwards. Conflicts are
+    reported instead of being clobbered.
+    """
+    journal = state.change_journal
+    if not isinstance(journal, ChangeJournal) or not journal.changes:
+        state.rollback_result = {
+            "success": False,
+            "error": "No tracked changes are available to roll back.",
+            "restored": [],
+            "deleted": [],
+            "skipped": [],
+            "conflicts": [],
+            "errors": [],
+        }
+        append_task_summary(state, "Rollback requested but no tracked changes exist.")
+        return state
+    result = journal.rollback()
+    state.rollback_result = result
+    state.change_summary = journal.summary()
+    if result.get("success"):
+        state.modified_files = []
+        state.deleted_paths = []
+        state.execution_status = "rolled_back"
+        append_task_summary(
+            state,
+            "Rolled back all tracked changes made by this session.",
+        )
+    else:
+        conflict_count = len(result.get("conflicts") or []) + len(
+            result.get("errors") or []
+        )
+        append_task_summary(
+            state,
+            f"Rollback incomplete: {conflict_count} conflict(s)/error(s) reported; "
+            "unrelated user changes were preserved.",
+        )
+    emit_event(
+        "rollback",
+        success=bool(result.get("success")),
+        restored=list(result.get("restored") or []),
+        deleted=list(result.get("deleted") or []),
+        conflicts=list(result.get("conflicts") or []),
+        errors=list(result.get("errors") or []),
+    )
     return state
 
 
@@ -1501,6 +1644,10 @@ def prepare_next_task(state: AgentState) -> AgentState:
     state.operation_status = "pending"
     state.modified_files = []
     state.deleted_paths = []
+    # Keep the session change journal across sub-tasks so rollback can undo
+    # every change this session made, not only the most recent sub-task.
+    state.rollback_result = {}
+    state.validation_errors = []
     state.agent_findings = ""
     state.agent_steps = 0
     state.project_instructions = ""
@@ -1569,6 +1716,31 @@ def final_report(state: AgentState) -> AgentState:
     print(f"  Retries: {state.retry_count}/{state.max_retries}")
     print(f"  Permission mode: {state.permission_mode}")
     print(f"  Agent steps: {state.agent_steps}")
+    if state.validation_errors:
+        print("  Validation errors:")
+        for error in state.validation_errors:
+            print(f"    - {error}")
+    if state.change_summary:
+        tracked = ", ".join(
+            f"{item.get('action')} {item.get('path')}"
+            for item in state.change_summary[:10]
+        )
+        if len(state.change_summary) > 10:
+            tracked += f" (+{len(state.change_summary) - 10} more)"
+        print(
+            f"  Tracked changes for rollback: {len(state.change_summary)} ({tracked})"
+        )
+        print(
+            "  Rollback strategy: session rollback restores exact original bytes "
+            "in reverse order and reports conflicts instead of overwriting "
+            "later user edits (rollback_changes(state) or "
+            "AgentSession.rollback_changes())."
+        )
+    if state.rollback_result:
+        print(
+            "  Rollback: "
+            f"{'success' if state.rollback_result.get('success') else 'incomplete'}"
+        )
     print(
         f"  Context: ~{state.context_tokens} tokens, "
         f"{state.context_compactions} compaction(s)"

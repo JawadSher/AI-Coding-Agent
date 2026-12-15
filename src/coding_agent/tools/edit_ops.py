@@ -1,4 +1,12 @@
-"""File modification tools with safety guards."""
+"""File modification tools with safety guards.
+
+Every operation resolves its target against the approved project root (when a
+``base`` is supplied), rejects traversal and symlink escapes, keeps a backup
+before changing existing files, returns a unified diff before/with the change,
+preserves the original encoding and line endings, validates syntax after the
+write, and records exact before/after bytes in the active session change
+journal so the current session can roll back its own work.
+"""
 
 from __future__ import annotations
 
@@ -8,14 +16,43 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from .change_tracker import get_active_journal
 from .formatting import format_document, validate_syntax
-from .path_utils import resolve_path as _resolve_path
-from .path_utils import validate_target as _validate_target
+from .path_utils import resolve_project_path
+from .text_io import (
+    TextFile,
+    encode_text,
+    normalize_newlines,
+    read_text_file,
+    text_metadata_for_new_content,
+    write_bytes_atomic,
+)
+
+
+def _resolve_target(
+    path: str | Path,
+    base: str | Path | None,
+    *,
+    follow_symlinks: bool = True,
+) -> tuple[Path | None, str | None]:
+    """Resolve ``path`` against the approved root and enforce its boundary."""
+    return resolve_project_path(path, base, follow_symlinks=follow_symlinks)
 
 
 def _backup_file(file_path: Path) -> str | None:
-    """Preserve the original file before a successful targeted update."""
+    """Preserve the original file before a successful targeted update.
+
+    The canonical name is ``<name>.coding-agent.bak``. If that name already
+    exists (e.g. a second edit in the same session), a numbered name is used
+    so an earlier safety copy is never overwritten.
+    """
     backup_path = file_path.with_name(f"{file_path.name}.coding-agent.bak")
+    counter = 1
+    while backup_path.exists() or backup_path.is_symlink():
+        backup_path = file_path.with_name(
+            f"{file_path.name}.coding-agent.{counter}.bak"
+        )
+        counter += 1
     try:
         shutil.copy2(file_path, backup_path)
         return str(backup_path)
@@ -23,24 +60,164 @@ def _backup_file(file_path: Path) -> str | None:
         return None
 
 
-def _write_validated(file_path: Path, proposed: str, diff: str) -> dict[str, Any]:
-    """Validate, back up, write, and format proposed content."""
-    syntax = validate_syntax(file_path, proposed)
-    if syntax["valid"] is False:
-        return {"success": False, "diff": diff, "error": syntax["error"]}
+def _write_validated(
+    file_path: Path,
+    proposed: str,
+    diff: str,
+    *,
+    original: TextFile | None = None,
+    create: bool = False,
+) -> dict[str, Any]:
+    """Validate, back up, write, format, and re-validate proposed content.
 
-    backup = _backup_file(file_path)
-    file_path.write_text(proposed, encoding="utf-8")
-    formatting = format_document(file_path)
-    if not formatting["success"]:
+    Encoding, BOM, and newline convention are taken from ``original`` for
+    existing files. New files use UTF-8 and the content's dominant newline.
+    Formatting is best-effort and never allowed to leave a syntax error on
+    disk: if post-write validation fails, the previous bytes are restored.
+    """
+    proposed_lf = normalize_newlines(proposed)
+    if original is not None:
+        encoding = original.encoding
+        bom = original.bom
+        newline = original.newline
+    else:
+        encoding, bom, newline = text_metadata_for_new_content(proposed)
+
+    syntax = validate_syntax(file_path, proposed_lf)
+    if syntax.get("valid") is False:
         return {
-            "success": True,
+            "success": False,
             "diff": diff,
-            "error": None,
-            "format_warning": formatting["error"],
+            "error": syntax.get("error"),
+            "validation": syntax,
+        }
+
+    backup: str | None = None
+    original_bytes: bytes | None = None
+    if not create:
+        if not file_path.is_file():
+            return {
+                "success": False,
+                "diff": diff,
+                "error": f"Not a file: {file_path}",
+            }
+        try:
+            original_bytes = file_path.read_bytes()
+        except OSError as exc:
+            return {
+                "success": False,
+                "diff": diff,
+                "error": f"Cannot read {file_path} before writing: {exc}",
+            }
+        backup = _backup_file(file_path)
+        if backup is None:
+            return {
+                "success": False,
+                "diff": diff,
+                "error": (
+                    f"Could not create a backup for {file_path}; refusing to "
+                    "modify the file without a safety copy."
+                ),
+            }
+
+    try:
+        write_bytes_atomic(
+            file_path,
+            encode_text(
+                proposed_lf,
+                encoding=encoding,
+                bom=bom,
+                newline=newline,
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 - keep the original file intact
+        if original_bytes is not None:
+            try:
+                write_bytes_atomic(file_path, original_bytes)
+            except OSError:
+                pass
+        return {
+            "success": False,
+            "diff": diff,
+            "error": f"Failed to write {file_path}: {exc}",
             "backup": backup,
         }
-    return {"success": True, "diff": diff, "error": None, "backup": backup}
+
+    formatting = format_document(file_path)
+    format_warning = None if formatting.get("success") else formatting.get("error")
+
+    # Formatters commonly rewrite files as UTF-8/LF. Re-apply the original
+    # encoding/BOM/newline so formatting does not silently change file format.
+    try:
+        formatted_file = read_text_file(file_path)
+        encoded_final = encode_text(
+            formatted_file.text,
+            encoding=encoding,
+            bom=bom,
+            newline=newline,
+        )
+        if file_path.read_bytes() != encoded_final:
+            write_bytes_atomic(file_path, encoded_final)
+    except Exception as exc:  # noqa: BLE001 - fall back to the raw written bytes
+        format_warning = (
+            format_warning or f"Could not normalize formatted output: {exc}"
+        )
+
+    # Validate after modification (including any formatter output).
+    try:
+        post_syntax = validate_syntax(file_path, read_text_file(file_path).text)
+    except Exception as exc:  # noqa: BLE001
+        post_syntax = {"valid": False, "error": str(exc)}
+    if post_syntax.get("valid") is False:
+        try:
+            if create:
+                file_path.unlink(missing_ok=True)
+            elif original_bytes is not None:
+                write_bytes_atomic(file_path, original_bytes)
+        except OSError:
+            pass
+        return {
+            "success": False,
+            "diff": diff,
+            "error": (
+                "Post-write syntax validation failed"
+                + (f": {post_syntax.get('error')}" if post_syntax.get("error") else ".")
+            ),
+            "validation": post_syntax,
+            "backup": backup,
+            "rolled_back": True,
+        }
+
+    try:
+        final_bytes = file_path.read_bytes()
+    except OSError as exc:
+        final_bytes = b""
+        format_warning = format_warning or f"Could not read final bytes: {exc}"
+
+    journal = get_active_journal()
+    if journal is not None:
+        if create:
+            journal.record_create(file_path, final_bytes, backup=backup)
+        elif original_bytes is not None:
+            journal.record_modify(
+                file_path,
+                original_bytes,
+                final_bytes,
+                backup=backup,
+            )
+
+    result: dict[str, Any] = {
+        "success": True,
+        "diff": diff,
+        "error": None,
+        "backup": backup,
+        "encoding": encoding,
+        "newline": newline,
+        "syntax": post_syntax,
+    }
+    if format_warning:
+        result["format_warning"] = format_warning
+    return result
 
 
 def replace_text(
@@ -56,12 +233,9 @@ def replace_text(
     Returns a dict with 'success', 'diff', and 'error'.
     """
     try:
-        file_path = _resolve_path(path, base)
-        base_path = Path(base).resolve() if base else None
-        if base_path:
-            err = _validate_target(file_path, base_path)
-            if err:
-                return {"success": False, "diff": "", "error": err}
+        file_path, error = _resolve_target(path, base)
+        if error or file_path is None:
+            return {"success": False, "diff": "", "error": error}
 
         if not file_path.exists():
             return {
@@ -72,13 +246,16 @@ def replace_text(
         if not file_path.is_file():
             return {"success": False, "diff": "", "error": f"Not a file: {file_path}"}
 
-        original = file_path.read_text(encoding="utf-8")
-        count = original.count(old_text)
+        text_file = read_text_file(file_path)
+        original = text_file.text
+        old_norm = normalize_newlines(old_text)
+        new_norm = normalize_newlines(new_text)
+        count = original.count(old_norm)
         if count == 0:
             return {
                 "success": False,
                 "diff": "",
-                "error": f"old_text not found in file (0 occurrences).",
+                "error": "old_text not found in file (0 occurrences).",
             }
         if require_exact_match and count > 1:
             return {
@@ -87,9 +264,14 @@ def replace_text(
                 "error": f"old_text appears {count} times; require_exact_match=True but match is not unique.",
             }
 
-        proposed = original.replace(old_text, new_text)
+        proposed = original.replace(old_norm, new_norm)
         diff = _make_diff(original, proposed, str(file_path))
-        return _write_validated(file_path, proposed, diff)
+        return _write_validated(
+            file_path,
+            proposed,
+            diff,
+            original=text_file,
+        )
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "diff": "", "error": str(exc)}
 
@@ -103,12 +285,9 @@ def replace_lines(
 ) -> dict[str, Any]:
     """Replace lines start_line through end_line (1-based, inclusive) with new_content."""
     try:
-        file_path = _resolve_path(path, base)
-        base_path = Path(base).resolve() if base else None
-        if base_path:
-            err = _validate_target(file_path, base_path)
-            if err:
-                return {"success": False, "diff": "", "error": err}
+        file_path, error = _resolve_target(path, base)
+        if error or file_path is None:
+            return {"success": False, "diff": "", "error": error}
 
         if not file_path.exists():
             return {
@@ -119,7 +298,8 @@ def replace_lines(
         if not file_path.is_file():
             return {"success": False, "diff": "", "error": f"Not a file: {file_path}"}
 
-        lines = file_path.read_text(encoding="utf-8").splitlines(keepends=True)
+        text_file = read_text_file(file_path)
+        lines = text_file.text.splitlines(keepends=True)
         start = max(1, start_line)
         end = min(len(lines), end_line)
         if start > end:
@@ -130,14 +310,19 @@ def replace_lines(
             }
 
         original = "".join(lines)
-        replacement_lines = new_content.splitlines(keepends=True)
+        replacement_lines = normalize_newlines(new_content).splitlines(keepends=True)
         if replacement_lines and not replacement_lines[-1].endswith("\n"):
             replacement_lines[-1] += "\n"
         new_lines = lines[: start - 1] + replacement_lines + lines[end:]
         proposed = "".join(new_lines)
 
         diff = _make_diff(original, proposed, str(file_path))
-        return _write_validated(file_path, proposed, diff)
+        return _write_validated(
+            file_path,
+            proposed,
+            diff,
+            original=text_file,
+        )
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "diff": "", "error": str(exc)}
 
@@ -150,12 +335,9 @@ def insert_lines(
 ) -> dict[str, Any]:
     """Insert content at line_number (1-based). Inserts before the given line."""
     try:
-        file_path = _resolve_path(path, base)
-        base_path = Path(base).resolve() if base else None
-        if base_path:
-            err = _validate_target(file_path, base_path)
-            if err:
-                return {"success": False, "diff": "", "error": err}
+        file_path, error = _resolve_target(path, base)
+        if error or file_path is None:
+            return {"success": False, "diff": "", "error": error}
 
         if not file_path.exists():
             return {
@@ -166,9 +348,10 @@ def insert_lines(
         if not file_path.is_file():
             return {"success": False, "diff": "", "error": f"Not a file: {file_path}"}
 
-        lines = file_path.read_text(encoding="utf-8").splitlines(keepends=True)
+        text_file = read_text_file(file_path)
+        lines = text_file.text.splitlines(keepends=True)
         insert_at = max(1, min(line_number, len(lines) + 1))
-        insertion = content.splitlines(keepends=True)
+        insertion = normalize_newlines(content).splitlines(keepends=True)
         if insertion and not insertion[-1].endswith("\n"):
             insertion[-1] += "\n"
         new_lines = lines[: insert_at - 1] + insertion + lines[insert_at - 1 :]
@@ -176,7 +359,12 @@ def insert_lines(
         original = "".join(lines)
         proposed = "".join(new_lines)
         diff = _make_diff(original, proposed, str(file_path))
-        return _write_validated(file_path, proposed, diff)
+        return _write_validated(
+            file_path,
+            proposed,
+            diff,
+            original=text_file,
+        )
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "diff": "", "error": str(exc)}
 
@@ -186,18 +374,15 @@ def create_file(
 ) -> dict[str, Any]:
     """Create a new file, or verify that an existing file already has the exact content."""
     try:
-        file_path = _resolve_path(path, base)
-        base_path = Path(base).resolve() if base else None
-        if base_path:
-            err = _validate_target(file_path, base_path)
-            if err:
-                return {"success": False, "error": err}
+        file_path, error = _resolve_target(path, base)
+        if error or file_path is None:
+            return {"success": False, "error": error}
 
         if file_path.exists():
             if not file_path.is_file():
                 return {"success": False, "error": f"Not a file: {file_path}"}
-            existing = file_path.read_text(encoding="utf-8")
-            if existing == content:
+            existing = read_text_file(file_path).text
+            if existing == normalize_newlines(content):
                 return {
                     "success": True,
                     "error": None,
@@ -208,20 +393,23 @@ def create_file(
                 "error": f"File already exists with different content: {file_path}",
             }
 
-        # Create parent directories if needed
+        # Create parent directories if needed. resolve_project_path already
+        # verified that the resolved location stays inside the approved base.
         file_path.parent.mkdir(parents=True, exist_ok=True)
         syntax = validate_syntax(file_path, content)
-        if syntax["valid"] is False:
-            return {"success": False, "error": syntax["error"]}
-        file_path.write_text(content, encoding="utf-8")
-        formatting = format_document(file_path)
-        if not formatting["success"]:
+        if syntax.get("valid") is False:
             return {
-                "success": True,
-                "error": None,
-                "format_warning": formatting["error"],
+                "success": False,
+                "error": syntax.get("error"),
+                "validation": syntax,
             }
-        return {"success": True, "error": None}
+        diff = _make_diff("", normalize_newlines(content), str(file_path))
+        result = _write_validated(file_path, content, diff, create=True)
+        if not result.get("success") and not file_path.exists():
+            # Clean up a newly created empty parent directory? Keep parent dirs
+            # only when the file itself was not created.
+            pass
+        return result
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "error": str(exc)}
 
@@ -230,21 +418,30 @@ def _backup_path(file_path: Path) -> str | None:
     """Preserve a file or directory tree before deletion.
 
     The backup sits next to the target as ``<name>.coding-agent.bak`` so it
-    can be restored by renaming it back. Returns the backup path or None.
+    can be restored by renaming it back. If that name already exists, a
+    numbered name is used so an earlier safety copy is never overwritten.
+    Returns the backup path or None.
     """
     backup_path = file_path.with_name(f"{file_path.name}.coding-agent.bak")
+    counter = 1
+    while backup_path.exists() or backup_path.is_symlink():
+        backup_path = file_path.with_name(
+            f"{file_path.name}.coding-agent.{counter}.bak"
+        )
+        counter += 1
     try:
-        if backup_path.exists():
-            if backup_path.is_dir() and not backup_path.is_symlink():
-                shutil.rmtree(backup_path)
-            else:
-                backup_path.unlink()
-        if file_path.is_dir() and not file_path.is_symlink():
+        if file_path.is_symlink():
+            try:
+                os.symlink(os.readlink(file_path), backup_path)
+            except OSError, NotImplementedError:
+                backup_path.unlink(missing_ok=True)
+                return None
+        elif file_path.is_dir():
             shutil.copytree(file_path, backup_path, symlinks=True)
         else:
             shutil.copy2(file_path, backup_path, follow_symlinks=False)
         return str(backup_path)
-    except OSError:
+    except OSError, NotImplementedError:
         return None
 
 
@@ -277,6 +474,39 @@ def _count_tree(root: Path) -> tuple[int, int, int]:
     return files, dirs, total
 
 
+def _symlink_info(target: Path) -> tuple[bool, str | None]:
+    """Capture symlink state before the link is removed."""
+    if not target.is_symlink():
+        return False, None
+    try:
+        return True, os.readlink(target)
+    except OSError:
+        return True, None
+
+
+def _record_delete(
+    target: Path,
+    *,
+    backup: str | None,
+    is_directory: bool,
+    original_bytes: bytes | None = None,
+    was_symlink: bool = False,
+    link_target: str | None = None,
+) -> None:
+    """Record an exact deletion in the active session journal, if any."""
+    journal = get_active_journal()
+    if journal is None:
+        return
+    journal.record_delete(
+        target,
+        original_bytes=original_bytes,
+        backup=backup,
+        is_directory=is_directory,
+        was_symlink=was_symlink,
+        link_target=link_target,
+    )
+
+
 def preview_delete(path: str | Path, base: str | Path | None = None) -> dict[str, Any]:
     """Describe what a deletion would remove, without deleting anything.
 
@@ -284,12 +514,10 @@ def preview_delete(path: str | Path, base: str | Path | None = None) -> dict[str
     paths involved) before any destructive operation is approved.
     """
     try:
-        target = _resolve_path(path, base)
-        base_path = Path(base).resolve() if base else None
-        if base_path:
-            err = _validate_target(target, base_path)
-            if err:
-                return {"success": False, "error": err, "exists": False}
+        target, error = _resolve_target(path, base, follow_symlinks=False)
+        if error or target is None:
+            return {"success": False, "error": error, "exists": False}
+        base_path = Path(base).expanduser().resolve() if base else None
         if not target.exists() and not target.is_symlink():
             return {
                 "success": False,
@@ -310,6 +538,7 @@ def preview_delete(path: str | Path, base: str | Path | None = None) -> dict[str
             "error": None,
             "exists": True,
             "path": str(target),
+            "is_symlink": target.is_symlink(),
             "is_directory": is_dir,
             "is_project_root": bool(base_path and target == base_path),
             "file_count": files,
@@ -325,12 +554,9 @@ def preview_delete(path: str | Path, base: str | Path | None = None) -> dict[str
 def delete_file(path: str | Path, base: str | Path | None = None) -> dict[str, Any]:
     """Delete a single file after backing it up. Returns success/failure."""
     try:
-        file_path = _resolve_path(path, base)
-        base_path = Path(base).resolve() if base else None
-        if base_path:
-            err = _validate_target(file_path, base_path)
-            if err:
-                return {"success": False, "error": err}
+        file_path, error = _resolve_target(path, base, follow_symlinks=False)
+        if error or file_path is None:
+            return {"success": False, "error": error}
 
         if not file_path.exists() and not file_path.is_symlink():
             return {"success": False, "error": f"File does not exist: {file_path}"}
@@ -340,8 +566,23 @@ def delete_file(path: str | Path, base: str | Path | None = None) -> dict[str, A
                 "error": f"Not a file: {file_path}. Use delete_path for folders.",
             }
 
+        is_symlink, link_target = _symlink_info(file_path)
+        original_bytes = None
+        if not is_symlink:
+            try:
+                original_bytes = file_path.read_bytes()
+            except OSError:
+                original_bytes = None
         backup = _backup_path(file_path)
         file_path.unlink()
+        _record_delete(
+            file_path,
+            backup=backup,
+            is_directory=False,
+            original_bytes=original_bytes,
+            was_symlink=is_symlink,
+            link_target=link_target,
+        )
         return {"success": True, "error": None, "backup": backup}
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "error": str(exc)}
@@ -359,12 +600,11 @@ def delete_directory(
     which the approval flow only offers behind a typed confirmation.
     """
     try:
-        dir_path = _resolve_path(path, base)
-        base_path = Path(base).resolve() if base else None
+        dir_path, error = _resolve_target(path, base, follow_symlinks=False)
+        if error or dir_path is None:
+            return {"success": False, "error": error}
+        base_path = Path(base).expanduser().resolve() if base else None
         if base_path:
-            err = _validate_target(dir_path, base_path)
-            if err:
-                return {"success": False, "error": err}
             if dir_path == base_path:
                 return {
                     "success": False,
@@ -392,6 +632,7 @@ def delete_directory(
             shutil.rmtree(dir_path)
         else:
             dir_path.rmdir()
+        _record_delete(dir_path, backup=backup, is_directory=True)
         return {
             "success": True,
             "error": None,
@@ -420,12 +661,11 @@ def delete_path(
     - A ``<name>.coding-agent.bak`` backup is created before removal.
     """
     try:
-        target = _resolve_path(path, base)
-        base_path = Path(base).resolve() if base else None
+        target, error = _resolve_target(path, base, follow_symlinks=False)
+        if error or target is None:
+            return {"success": False, "error": error}
+        base_path = Path(base).expanduser().resolve() if base else None
         if base_path:
-            err = _validate_target(target, base_path)
-            if err:
-                return {"success": False, "error": err}
             if target == base_path and not allow_project_root:
                 return {
                     "success": False,
@@ -439,15 +679,31 @@ def delete_path(
         if not target.exists() and not target.is_symlink():
             return {"success": False, "error": f"Path does not exist: {target}"}
 
-        is_dir = target.is_dir() and not target.is_symlink()
+        is_symlink, link_target = _symlink_info(target)
+        is_dir = target.is_dir() and not is_symlink
+        original_bytes = None
+        if not is_dir and not is_symlink:
+            try:
+                original_bytes = target.read_bytes()
+            except OSError:
+                original_bytes = None
         files, dirs, total = _count_tree(target)
         backup = _backup_path(target)
         _remove_path(target)
+        _record_delete(
+            target,
+            backup=backup,
+            is_directory=is_dir,
+            original_bytes=original_bytes,
+            was_symlink=is_symlink,
+            link_target=link_target,
+        )
         return {
             "success": True,
             "error": None,
             "backup": backup,
             "is_directory": is_dir,
+            "is_symlink": is_symlink,
             "is_project_root": bool(base_path and target == base_path),
             "file_count": files,
             "directory_count": dirs,
@@ -462,14 +718,18 @@ def get_file_diff(
 ) -> dict[str, Any]:
     """Generate a diff between the current file content and proposed content without writing."""
     try:
-        file_path = _resolve_path(path, base)
+        file_path, error = _resolve_target(path, base)
+        if error or file_path is None:
+            return {"error": error, "diff": ""}
         if not file_path.exists():
             return {"error": f"File does not exist: {file_path}", "diff": ""}
         if not file_path.is_file():
             return {"error": f"Not a file: {file_path}", "diff": ""}
 
-        original = file_path.read_text(encoding="utf-8")
-        diff = _make_diff(original, proposed_content, str(file_path))
+        original = read_text_file(file_path).text
+        diff = _make_diff(
+            original, normalize_newlines(proposed_content), str(file_path)
+        )
         return {"diff": diff, "error": None}
     except Exception as exc:  # noqa: BLE001
         return {"error": str(exc), "diff": ""}
@@ -477,8 +737,8 @@ def get_file_diff(
 
 def _make_diff(original: str, proposed: str, filename: str) -> str:
     """Produce a unified diff string between original and proposed content."""
-    orig_lines = original.splitlines(keepends=True)
-    prop_lines = proposed.splitlines(keepends=True)
+    orig_lines = normalize_newlines(original).splitlines(keepends=True)
+    prop_lines = normalize_newlines(proposed).splitlines(keepends=True)
     diff = difflib.unified_diff(
         orig_lines,
         prop_lines,
