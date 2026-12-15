@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 
 from .config import AGENT_MODE, PERMISSION_MODE
+from .events import emit_event, set_session_id
 from .graph.builder import graph
 from .modes import normalize_mode
 from .response_log import reset_response_log
@@ -71,24 +72,40 @@ def create_initial_state() -> dict[str, object]:
     }
 
 
+def _result_value(result: object, key: str, default: object = None) -> object:
+    """Read one field from either a dict or an AgentState result."""
+    if isinstance(result, dict):
+        return result.get(key, default)
+    return getattr(result, key, default)
+
+
 def main() -> None:
     """Run the AI Coding Agent continuously until the developer exits."""
     print("AI Coding Agent ready.")
     thread_id = str(uuid.uuid4())
+    set_session_id(thread_id)
 
     while True:
         reset_response_log()
+        # The agent runtime may set its own session ID; restore the CLI session
+        # for every task so events from different tasks stay distinguishable.
+        set_session_id(thread_id)
         result = graph.invoke(
             create_initial_state(),
             config={"configurable": {"thread_id": thread_id}},
         )
+        set_session_id(thread_id)
 
-        if isinstance(result, dict):
-            execution_status = result.get("execution_status", "")
-        else:
-            execution_status = getattr(result, "execution_status", "")
-
+        execution_status = _result_value(result, "execution_status", "")
         if execution_status == "exited":
             break
 
+        emit_event(
+            "final_completion",
+            execution_status=execution_status,
+            validation_status=_result_value(result, "validation_status", ""),
+            agent_mode=_result_value(result, "agent_mode", ""),
+            modified_files=_result_value(result, "modified_files", []),
+            deleted_paths=_result_value(result, "deleted_paths", []),
+        )
         print("\nTask complete. Starting a fresh task.")

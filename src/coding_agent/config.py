@@ -28,6 +28,16 @@ RESPONSE_LOG_PATH: Path = PROJECT_ROOT / "response.md"
 # Structured JSONL event log (one JSON object per line).
 EVENTS_LOG_PATH: Path = PROJECT_ROOT / "events.jsonl"
 
+# Debug mode: emit extra observable decision metadata (offered tools, selected
+# tool arguments summary, permission inputs). It never records claimed model
+# "reasoning" and never logs secrets or file contents.
+DEBUG_MODE: bool = os.getenv("CODING_AGENT_DEBUG", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
 # Permission mode: ask (prompt per side-effecting stage) | auto (allow all
 # except destructive/denied) | readonly (deny all side effects).
 PERMISSION_MODE: str = os.getenv("CODING_AGENT_PERMISSION_MODE", "ask").strip().lower()

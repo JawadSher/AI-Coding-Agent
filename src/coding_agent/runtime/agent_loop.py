@@ -17,7 +17,7 @@ from typing import Any
 
 from ..config import AGENT_LOOP_MAX_STEPS, CONTEXT_TOKEN_BUDGET
 from ..context.compaction import compact_messages, estimate_message_tokens
-from ..events import emit_event
+from ..events import current_session_id, emit_debug, emit_event, set_session_id
 from ..modes import filter_tools_for_mode, mode_system_prompt, normalize_mode
 from ..permissions import PermissionPolicy
 from ..tools import git_ops
@@ -78,6 +78,7 @@ class AgentLoopResult:
     context_compactions: int = 0
     context_tokens: int = 0
     agent_mode: str = "build"
+    session_id: str = ""
     change_summary: list[dict[str, Any]] = field(default_factory=list)
     change_journal: Any = None
     git_inspected: bool = False
@@ -130,6 +131,21 @@ def _accepts_registry(llm: Any) -> bool:
     )
 
 
+_CONTENT_ARGUMENT_KEYS = {"content", "new_content", "old_text", "new_text"}
+
+
+def _argument_preview(arguments: dict[str, Any]) -> dict[str, str]:
+    """Summarize tool arguments without copying file contents into the log."""
+    preview: dict[str, str] = {}
+    for key, value in arguments.items():
+        text = str(value)
+        if key in _CONTENT_ARGUMENT_KEYS:
+            preview[key] = f"<{len(text)} chars>"
+        else:
+            preview[key] = text if len(text) <= 200 else text[:197] + "..."
+    return preview
+
+
 def _serialize_tool_message(envelope: dict[str, Any], max_chars: int) -> str:
     serialized = json.dumps(envelope, default=str)
     if max_chars > 0 and len(serialized) > max_chars:
@@ -163,6 +179,8 @@ def run_agent_loop(
     project_dir_str = str(project_dir)
     if session is None:
         session = AgentSession(project_dir=project_dir_str, max_steps=max_steps)
+    if current_session_id() is None:
+        set_session_id(session.session_id)
 
     resolved_mode = normalize_mode(
         agent_mode if agent_mode is not None else session.agent_mode
@@ -177,6 +195,7 @@ def run_agent_loop(
             context_compactions=session.context_compactions,
             context_tokens=session.context_tokens,
             agent_mode=resolved_mode,
+            session_id=session.session_id,
             change_summary=session.change_journal.summary(),
             change_journal=session.change_journal,
             git_inspected=session.git_inspected,
@@ -268,6 +287,18 @@ def run_agent_loop(
             tools=len(tools),
             estimated_tokens=session.context_tokens,
         )
+        emit_debug(
+            "tool_surface",
+            step=step,
+            agent_mode=resolved_mode,
+            permission_mode=policy.mode,
+            tool_names=[
+                str(tool.get("function", {}).get("name", "")) for tool in tools
+            ],
+            message_roles=[
+                str(message.get("role", "")) for message in session.messages
+            ],
+        )
         try:
             if _accepts_registry(llm):
                 reply = llm.chat_with_tools(
@@ -305,6 +336,24 @@ def run_agent_loop(
                 if isinstance(call, dict)
             ],
         )
+        emit_debug(
+            "model_output",
+            step=step,
+            content_chars=len(content),
+            finish_reason=reply.get("finish_reason"),
+            tool_calls=[
+                {
+                    "name": str(call.get("name", "")),
+                    "argument_keys": (
+                        sorted((call.get("arguments") or {}).keys())
+                        if isinstance(call.get("arguments"), dict)
+                        else []
+                    ),
+                }
+                for call in raw_calls
+                if isinstance(call, dict)
+            ],
+        )
 
         if not raw_calls:
             return _result(
@@ -324,6 +373,16 @@ def run_agent_loop(
             for index, call in enumerate(raw_calls)
             if isinstance(call, dict)
         ]
+        for call in parsed_calls:
+            emit_debug(
+                "tool_selection",
+                step=step,
+                tool=call.name,
+                argument_keys=sorted(call.arguments.keys()),
+                argument_preview=_argument_preview(call.arguments),
+                offered_tools=len(tools),
+                agent_mode=resolved_mode,
+            )
         if not parsed_calls:
             return _result(
                 findings=content.strip(),

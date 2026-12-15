@@ -314,6 +314,20 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 > decisions, remaining issues, and rejected/skipped operations. See
 > `UPGRADE_PROGRESS.md` row 11 and `tests/test_verification.py`.
 
+> **Phase 9 update:** `events.py` now attaches the active session ID to every
+> event (CLI `thread_id` or runtime session ID), redacts secret-named fields and
+> API-key-like values, truncates oversized values, and exposes
+> `emit_debug()` behind `CODING_AGENT_DEBUG`. The lifecycle is covered by
+> `user_request`, `project_context_loaded`, `llm_request`/`llm_response`,
+> `tool_selected`, `arguments_validated`, `permission_decision`,
+> `approval_result`, `tool_execution`, `tool_result`, `verification_result`,
+> `retry`/`retry_exhausted`, and `final_report`/`final_completion`. Debug events
+> log observable decision inputs only (offered tool surface, selected tool,
+> argument keys and content-free previews, permission inputs/outcome); model
+> narration is never treated as a record of internal reasoning, and prompts,
+> replies, and file contents are never logged. See `UPGRADE_PROGRESS.md`
+> row 12 and `tests/test_observability.py`.
+
 ## 11. Recommended implementation order (per upgrades.md)
 
 1. **Phase 1** — registry hardening: categories + curated starter set (W5),
@@ -331,6 +345,8 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 7. **Phase 7** (done) — Git tools, encoding preservation, session rollback (W14).
 8. **Phase 8** (done) — verification lifecycle: diff inspection, lint/format,
    structured recovery (W12).
+9. **Phase 9** (done) — observability: session-scoped structured events,
+   redaction, and debug-mode decision metadata.
 
 Preserve working functionality throughout: every phase keeps the existing
 nodes/tests green and extends rather than replaces.

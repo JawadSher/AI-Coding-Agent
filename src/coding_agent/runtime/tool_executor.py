@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import TOOL_TIMEOUT_SECONDS
-from ..events import emit_event
+from ..events import emit_debug, emit_event
 from ..modes import mode_allows_tool, normalize_mode
 from ..permissions import (
     ALLOW,
@@ -397,6 +397,29 @@ def execute_tool_call(
         emit_event("tool_call_invalid", tool=call.name, reason=error)
         return _error_envelope(call.name, error, error_type="unknown_tool")
 
+    emit_event(
+        "tool_selected",
+        tool=call.name,
+        category=spec.category,
+        permission=spec.permission,
+        risk=spec.risk,
+        read_only=spec.read_only,
+        argument_keys=sorted(call.arguments.keys()),
+        step=session.step,
+    )
+    emit_debug(
+        "tool_decision_inputs",
+        tool=call.name,
+        category=spec.category,
+        permission=spec.permission,
+        risk=spec.risk,
+        read_only=spec.read_only,
+        argument_keys=sorted(call.arguments.keys()),
+        project_dir=project_dir,
+        agent_mode=session.agent_mode,
+        permission_mode=policy.mode,
+    )
+
     if call.validation_errors:
         errors = call.validation_errors
         error = f"Invalid arguments for {call.name}: " + "; ".join(errors)
@@ -429,6 +452,14 @@ def execute_tool_call(
             invalid_arguments=errors,
             error_type="invalid_arguments",
         )
+
+    emit_event(
+        "arguments_validated",
+        tool=call.name,
+        valid=True,
+        argument_keys=sorted(effective_arguments.keys()),
+        step=session.step,
+    )
 
     # Agent-mode enforcement happens in the runtime as well as in the
     # permission engine so a read-only mode cannot be bypassed by permission
@@ -511,7 +542,17 @@ def execute_tool_call(
         rule=permission.rule,
         reason=permission.reason,
         mode=policy.mode,
+        agent_mode=mode_name,
         step=session.step,
+    )
+    emit_debug(
+        "permission_outcome",
+        tool=call.name,
+        decision=permission.decision,
+        rule=permission.rule,
+        reason=permission.reason,
+        approval_required=permission.decision == ASK,
+        agent_mode=mode_name,
     )
 
     if permission.decision == DENY:

@@ -42,6 +42,7 @@
 | 9 | Phase 6 — Agent Modes (Build/Plan/Explore/Review) | done | Added `modes.py` with `build`, `plan`, `explore`, and `review` agent modes (separate from `ask`/`auto`/`readonly` permission modes). Each mode defines its model-facing tool surface, allowed permissions/capabilities, execution scope, and prompt guidance. Build keeps the 10-tool starter set and existing permission/approval behavior; Plan/Explore use read-only/static-check tools and deny all writes/destructive actions/execution; Review allows read-only tools plus `run_tests` and safe validation commands (`git status`/`diff`/`log`/`show`/`branch`, tests, linters, type checks). Enforced in `PermissionEngine`/`PermissionPolicy` (rule `agent_mode`, before overrides/session/saved rules), again in the runtime executor (structured `mode_restricted` denial) with offered-tool filtering in `run_agent_loop` and `AgentSession.agent_mode`, and in the graph: non-build modes skip the approval prompt, route around `request_approval`/`apply_changes`, refuse edit generation/application, preserve the mode across tasks, and report mode output. Added `CODING_AGENT_MODE`, CLI initial state, and `AgentState.agent_mode`. Added `tests/test_agent_modes.py` (25 tests). 178 tests passing. |
 | 10 | Phase 7 — File Operations & Change Safety + Git tools | done | Added strict approved-root path resolution with traversal and symlink/junction escape rejection (`tools/path_utils.py`), encoding/BOM/newline-preserving atomic I/O (`tools/text_io.py`), numbered backups, pre-write diffs, pre/post syntax validation with byte-exact restore on failure (`tools/edit_ops.py`), and a session `ChangeJournal` (`tools/change_tracker.py`) with conflict-aware reverse rollback and partial-apply-batch rollback. Final reports list validation errors, tracked changes, and rollback strategy. Added read-only `git_status`/`git_diff`/`git_log` and approval-gated session-verified `git_restore` (`tools/git_ops.py`); starter set is now 13 tools including Git inspection; runtime requires Git inspection before mutating a dirty repo; never auto-commits/pushes/discards unrelated changes. Added `tests/test_file_safety.py` (17 tests) and `tests/test_git_ops.py` (14 tests). 209 tests passing (2 skipped: file symlink privilege unavailable). |
 | 11 | Phase 8 — Verification and Recovery lifecycle | done | Added `verification.py` implementing the lifecycle: inspect modified files, diff from the session change journal, syntax checks, relevant tests (or direct execution when no suite exists), explicitly configured lint/format checks, and error aggregation. State stores structured evidence (`verification_steps`, `verification_diff`, `tests_executed`, `tests_status`, `lint_status`, `lint_results`); tests/lint are only reported passed when actually executed successfully. Failed verification feeds errors/steps/diff into the correction prompt, increments a bounded retry counter, and routes new modifications through approval. Final report covers changed/created/modified/deleted files, verification, tests executed and passed/failed, lint, decisions, remaining issues, and rejected/skipped operations. Added `tests/test_verification.py` (17 tests). 226 tests passing. |
+| 12 | Phase 9 - Add Observability and Debugging | done | Session-scoped structured events with `session_id`, recursive secret redaction (secret-named fields, API-key patterns, known config keys), value truncation, and `CODING_AGENT_DEBUG`-gated `debug.*` events. Lifecycle covered: `user_request`, `project_context_loaded`, `llm_request`/`llm_response`/`llm_error`, `tool_selected`, `arguments_validated`, `permission_decision`, `approval_result`, `tool_execution`, `tool_result`, `verification_result`, `retry`/`retry_exhausted`, `final_report`/`final_completion`. Debug mode logs observable decision inputs (tool surface, selected tool, argument keys, content-free previews, permission inputs/outcome) instead of claimed model reasoning. Added `tests/test_observability.py` (8 tests). 234 tests passing. |
 
 ## Baseline (state before this tracker was created)
 
@@ -436,3 +437,42 @@ foundations; close the listed gaps.
   `compileall` clean; changed files formatted with Black.
 - **Next step: Phase 9 — Add Observability and Debugging** (not started in
   this session).
+
+### 2026-12-15 — Step 11 (Phase 9) completed
+
+- Reworked `events.py`:
+  - Session IDs via a `ContextVar` (`set_session_id`, `reset_session_id`,
+    `current_session_id`); every event carries `session_id` when one is active.
+    The CLI sets its `thread_id` per task, and the runtime uses its
+    `AgentSession.session_id` when no session is active.
+  - Recursive redaction of secret-named fields (`api_key`, `token`,
+    `password`, `authorization`, `env`, ...), known configured API keys, and
+    API-key-like patterns (`gsk_`/`sk-`/`tvly-`/`Bearer`/`AKIA`/`key=value`
+    forms). Values are capped at 4000 characters.
+  - `emit_debug()` writes `debug.*` events only when `CODING_AGENT_DEBUG` is
+    enabled (new `DEBUG_MODE` config).
+- Added lifecycle events:
+  - `user_request` and run-level `approval_result` in `user_input`.
+  - `project_context_loaded` with bounded context metadata in `inspect_project`.
+  - `llm_request`/`llm_response`/`llm_error` for graph LLM calls through a
+    shared `_chat_with_events` helper (sizes only, never prompt/reply text).
+  - `tool_selected` and `arguments_validated` in the runtime tool executor;
+    `agent_mode` added to permission events.
+  - `retry` / `retry_exhausted` when verification consumes or exhausts the
+    retry budget.
+  - `final_completion` in the CLI after each completed graph run.
+- Debug-mode events (observable decision inputs, not model reasoning):
+  `debug.tool_surface`, `debug.model_output`, `debug.tool_selection`
+  (argument previews summarize content as `<N chars>`), and
+  `debug.tool_decision_inputs` / `debug.permission_outcome`.
+- Added `AgentSession.session_id` and `AgentLoopResult.session_id`.
+- Added `tests/test_observability.py` (8 tests) covering session IDs, secret
+  redaction, truncation, debug gating, request/approval events, project
+  context events, CLI completion events, the tool lifecycle, and a full debug
+  agent-loop run verifying no file content reaches the log.
+- Updated `README.md`, `.env.example`, and `docs/architecture-assessment.md`.
+- Tests: `uv run python -m unittest discover -s tests` -> **234 passing**
+  (2 skipped: file symlink creation unavailable without privileges).
+  `compileall` clean; changed files formatted with Black.
+- **Next step: Phase 10 - Preserve and Improve LangGraph Integration** (not
+  started in this session).

@@ -238,6 +238,7 @@ TAVILY_API_KEY=your_tavily_api_key_here
 # CODING_AGENT_MODE=build
 # CODING_AGENT_PERMISSION_MODE=ask
 # CODING_AGENT_AGENT_LOOP=1
+# CODING_AGENT_DEBUG=0
 ```
 
 Never commit `.env` or paste API keys into source files or logs.
@@ -432,7 +433,28 @@ Context is assembled by [context/](/D:/Coding-Agent/src/coding_agent/context) wi
 
 ### Events Log
 
-Every tool call, permission decision, approval, and validation outcome is appended as JSON to `events.jsonl` (cleared per task, git-ignored) for inspection and replay.
+Every meaningful step is appended as JSON to `events.jsonl` (cleared per task, git-ignored) for inspection and replay. Events carry a timestamp, a `type`, and the active `session_id` (the CLI `thread_id` or the runtime session ID) so runs and tasks can be distinguished.
+
+The lifecycle is covered end to end:
+
+| Lifecycle stage | Event type(s) |
+|---|---|
+| User request received | `user_request` |
+| Project context loaded | `project_context_loaded` |
+| LLM request / response | `llm_request`, `llm_response`, `llm_error` |
+| Tool selected | `tool_selected` (plus the legacy `tool_call`) |
+| Arguments validated | `arguments_validated`, `tool_call_invalid` |
+| Permission decision | `permission_decision` |
+| Approval result | `approval_result`, `approval_granted`, `approval_denied` |
+| Tool execution | `tool_execution` |
+| Tool result | `tool_result` |
+| Validation result | `verification_result`, `rollback` |
+| Retry or recovery | `retry`, `retry_exhausted`, `agent_loop_stopped` |
+| Final completion | `final_report`, `final_completion` |
+
+Events record observable facts and metadata (tool name, decision, rule, reason, duration, status, counts) rather than a model's claimed explanation of its choices. Prompts, replies, and file contents are never written to the log, and values that look like secrets are redacted.
+
+**Debug mode:** set `CODING_AGENT_DEBUG=1` to add `debug.*` events (offered tool surface, per-step model output shape, selected tool with argument keys, argument previews that summarize content as `<N chars>` instead of the body, and permission inputs/outcome). This makes tool selection traceable without treating model narration as trustworthy reasoning.
 
 ### Deletion with Approval
 

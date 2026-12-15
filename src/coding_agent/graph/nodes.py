@@ -68,6 +68,36 @@ def _policy(state: AgentState) -> PermissionPolicy:
     )
 
 
+def _chat_with_events(
+    llm: Any,
+    messages: list[dict[str, Any]],
+    *,
+    node: str,
+    log_section: str,
+    agent_mode: str = "",
+) -> str:
+    """Call the LLM while recording observable request/response metadata.
+
+    Only sizes and identifiers are logged: prompts and replies can contain
+    project or user content and are never written into the event log.
+    """
+    prompt_chars = sum(len(str(message.get("content") or "")) for message in messages)
+    emit_event(
+        "llm_request",
+        node=node,
+        agent_mode=agent_mode or None,
+        messages=len(messages),
+        prompt_chars=prompt_chars,
+    )
+    try:
+        response = llm.chat(messages, log_section=log_section)
+    except Exception as exc:
+        emit_event("llm_error", node=node, error=summarize_llm_error(exc))
+        raise
+    emit_event("llm_response", node=node, response_chars=len(response or ""))
+    return response
+
+
 def _operation_arguments(operation: dict[str, Any]) -> dict[str, Any]:
     """Return only the tool arguments from a planned operation."""
     op = str(operation.get("operation", "")).strip().upper()
@@ -196,6 +226,12 @@ def user_input(state: AgentState) -> AgentState:
 
     mode = get_mode(state.agent_mode)
     state.agent_mode = mode.name
+    emit_event(
+        "user_request",
+        request_chars=len(request),
+        sub_tasks=len(tasks),
+        agent_mode=mode.name,
+    )
     if state.approval_status == "pending":
         if not mode.allows_writes:
             state.approval_status = "not_required"
@@ -203,6 +239,13 @@ def user_input(state: AgentState) -> AgentState:
                 state,
                 f"{mode.title} mode is read-only; skipped the modification "
                 "approval prompt.",
+            )
+            emit_event(
+                "approval_result",
+                stage="run",
+                approved=True,
+                scope="not_required",
+                agent_mode=mode.name,
             )
         else:
             try:
@@ -216,6 +259,13 @@ def user_input(state: AgentState) -> AgentState:
             except EOFError:
                 answer = "no"
             state.approval_status = "approved" if answer in {"y", "yes"} else "rejected"
+            emit_event(
+                "approval_result",
+                stage="run",
+                approved=state.approval_status == "approved",
+                scope="once",
+                agent_mode=mode.name,
+            )
     state.execution_status = "running"
     return state
 
@@ -464,6 +514,18 @@ def inspect_project(state: AgentState) -> AgentState:
             f"Retrieved {len(state.retrieved_code)} relevant code file(s) for context.",
         )
 
+    emit_event(
+        "project_context_loaded",
+        project_directory=project_dir,
+        target_file=state.current_file,
+        languages=state.project_languages,
+        frameworks=state.project_frameworks,
+        package_managers=state.package_managers,
+        retrieved_files=len(state.retrieved_code),
+        instructions_loaded=bool(state.project_instructions),
+        mentioned_files=len(state.mentioned_files),
+        git_available=bool(git_status.get("available")),
+    )
     state.execution_status = "project_inspected"
     append_task_summary(
         state,
@@ -494,9 +556,12 @@ def investigate_error(state: AgentState) -> AgentState:
     ).format(error=error)
     try:
         llm = LLMClient()
-        analysis = llm.chat(
+        analysis = _chat_with_events(
+            llm,
             [{"role": "user", "content": prompt}],
+            node="investigate_error",
             log_section="2. Error Investigation",
+            agent_mode=state.agent_mode,
         )
         state.root_cause = analysis
     except Exception as exc:  # noqa: BLE001
@@ -774,9 +839,12 @@ def propose_solution(state: AgentState) -> AgentState:
     ).format(context=context, context_block=context_block)
     try:
         llm = LLMClient()
-        proposal = llm.chat(
+        proposal = _chat_with_events(
+            llm,
             [{"role": "user", "content": prompt}],
+            node="propose_solution",
             log_section="3. Proposed Solution",
+            agent_mode=state.agent_mode,
         )
         state.proposed_changes = proposal
     except Exception as exc:  # noqa: BLE001
@@ -1127,9 +1195,12 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
 
     try:
         llm = LLMClient()
-        operations_text = llm.chat(
+        operations_text = _chat_with_events(
+            llm,
             [{"role": "user", "content": prompt}],
+            node="generate_edit_operations",
             log_section="4. Generated Edit Operations",
+            agent_mode=state.agent_mode,
         )
     except Exception as exc:  # noqa: BLE001
         detail = summarize_llm_error(exc)
@@ -1586,6 +1657,20 @@ def validate_changes(state: AgentState) -> AgentState:
         state.execution_status = "validation_failed"
         if state.retry_count < state.max_retries:
             state.retry_count += 1
+            emit_event(
+                "retry",
+                attempt=state.retry_count,
+                max_retries=state.max_retries,
+                status="correction_proposed",
+                reason=state.validation_errors[:3],
+            )
+        else:
+            emit_event(
+                "retry_exhausted",
+                attempts=state.retry_count,
+                max_retries=state.max_retries,
+                reason=state.validation_errors[:3],
+            )
         append_task_summary(
             state,
             f"Validation failed: {state.validation_errors[0]}",
@@ -1970,5 +2055,6 @@ def final_report(state: AgentState) -> AgentState:
         context_tokens=state.context_tokens,
         context_compactions=state.context_compactions,
         execution_status=state.execution_status,
+        completed=state.validation_status == "passed",
     )
     return state

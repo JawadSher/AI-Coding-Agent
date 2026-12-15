@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,7 @@ class AgentSession:
     """Mutable state for one dynamic agent loop run."""
 
     project_dir: str | Path
+    session_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     agent_mode: str = "build"
     max_steps: int = AGENT_LOOP_MAX_STEPS
     max_tool_calls_per_turn: int = AGENT_LOOP_MAX_TOOL_CALLS
