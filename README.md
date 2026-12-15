@@ -63,6 +63,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Automatic numbered backup creation before edits
 - Session-scoped change journal with conflict-aware reverse rollback
 - Read-only Git status/diff/log tools plus approval-gated, session-verified `git_restore`
+- Structured verification lifecycle (inspect, diff, syntax, tests, lint) with bounded recovery and an evidence-based final report
 - Python formatting with Black
 - Optional C/C++ syntax and formatting support
 - Controlled retry limit
@@ -131,6 +132,7 @@ The agent maintains state across nodes for:
 - Project profile (languages, frameworks, package managers, commands, Git status)
 - Project instructions and `@mentioned` files
 - Retrieved relevant code, inspected files, context token estimate, and compaction count
+- Verification evidence, test/lint status, and created/rejected/skipped operation tracking
 
 ---
 
@@ -164,6 +166,7 @@ coding-agent/
 │       │   ├── engine.py
 │       │   └── rules.py
 │       ├── state.py
+│       ├── verification.py
 │       ├── response_log.py
 │       ├── runtime/
 │       │   ├── agent_loop.py
@@ -397,6 +400,23 @@ Before an existing file is modified or deleted, a safety copy is written next to
 A session-scoped `ChangeJournal` (`tools/change_tracker.py`) records exact before/after bytes and metadata for every create, modify, and delete. Rollback runs in reverse order, is exposed through `rollback_changes(state)` and `AgentSession.rollback_changes()`, and refuses to overwrite files changed by the user after the agent wrote them, reporting conflicts instead. If an approved apply batch fails partway through, changes from that batch are rolled back automatically. The final report lists tracked changes, validation errors, and this rollback strategy.
 
 Git integration lives in `tools/git_ops.py`. `git_status`, `git_diff`, and `git_log` are read-only inspection tools (Git is invoked with argument lists, never a shell) and are part of the starter set. Before any mutating tool runs in a dirty repository, the runtime requires a successful Git inspection (`git_status`/`git_diff`) and returns a `git_inspection_required` denial until the existing user changes have been inspected; clean repositories are recognized automatically. `git_restore` requires approval, targets one explicit project file, refuses to restore an entire project, and refuses to discard changes not made by the current agent session unless the caller explicitly passes `allow_unrelated=True`. The agent is instructed never to commit, push, or discard unrelated user changes automatically, and no Git tool commits or pushes.
+
+### Verification and Recovery
+
+Successful tool execution is not treated as proof that a task is complete. The `validate_changes` node runs the Phase 8 verification lifecycle in [verification.py](/D:/HashCode/src/coding_agent/verification.py):
+
+1. **Inspect** every modified file (existence, readability, encoding, size; approved deletions are expected to be gone).
+2. **Generate a diff** from the exact before/after bytes recorded in the session change journal.
+3. **Run syntax checks** for the modified files.
+4. **Run relevant tests** when a test suite exists, or execute modified Python entry files directly when it does not.
+5. **Run linting/formatting** where the project explicitly configures it (`[tool.ruff]`, `[tool.black]`, `[tool.pylint]`, `.flake8`, `ruff.toml`, `.pylintrc`, ...).
+6. **Inspect errors** and aggregate every failure into `validation_errors`.
+
+Results are stored as structured evidence on the graph state: `verification_steps`, `verification_diff`, `tests_executed`, `tests_status`, `lint_status`, and `lint_results`. A test status is `passed` only when a runner actually executed and returned success; when no tests exist the status is `not_run` and the agent says so instead of claiming test success. The same rule applies to lint: a configured but unavailable tool is recorded as skipped, never passed.
+
+On failure the graph routes back to `propose_solution` with the errors, verification steps, and diff in the correction prompt, then any additional modifications go through the normal approval flow again. `retry_count` is incremented on each failed verification and bounded by `max_retries`, after which the agent stops and reports instead of looping forever.
+
+The final report lists what changed, files created/modified/deleted, verification results, tests executed and their status, lint status, important implementation decisions, remaining issues, and rejected/skipped operations.
 
 ### Context Engineering
 

@@ -41,7 +41,7 @@
 | 8 | Phase 5 — Project Context Engineering | done | Replaced `context.py` with `context/` (`project.py`, `instructions.py`, `retrieval.py`, `compaction.py`, `__init__.py`) preserving old imports. Project discovery detects root, languages, frameworks, package managers, config files, structure, important directories, test/build commands, and read-only Git status. Instructions support AGENTS/CLAUDE/.cursorrules/Copilot/README and are explicitly untrusted (never override security). Retrieval extracts request symbols/paths, returns small code sections + definitions/imports and follows local dependencies instead of reading every file. `@mentions` are bounded to the project and skip secret files. Compaction tracks token usage, bounds tool outputs, and summarizes older runtime turns while preserving system prompt, original request, recent turns, user constraints, inspected/changed files, pending operations, approvals, tests, and execution status. Graph stores a typed project profile, retrieved code, inspected files, context tokens, and compaction count; prompts include discovery/retrieval; final report/events log context size. Added `tests/test_context_engineering.py` (13 tests). 153 tests passing. |
 | 9 | Phase 6 — Agent Modes (Build/Plan/Explore/Review) | done | Added `modes.py` with `build`, `plan`, `explore`, and `review` agent modes (separate from `ask`/`auto`/`readonly` permission modes). Each mode defines its model-facing tool surface, allowed permissions/capabilities, execution scope, and prompt guidance. Build keeps the 10-tool starter set and existing permission/approval behavior; Plan/Explore use read-only/static-check tools and deny all writes/destructive actions/execution; Review allows read-only tools plus `run_tests` and safe validation commands (`git status`/`diff`/`log`/`show`/`branch`, tests, linters, type checks). Enforced in `PermissionEngine`/`PermissionPolicy` (rule `agent_mode`, before overrides/session/saved rules), again in the runtime executor (structured `mode_restricted` denial) with offered-tool filtering in `run_agent_loop` and `AgentSession.agent_mode`, and in the graph: non-build modes skip the approval prompt, route around `request_approval`/`apply_changes`, refuse edit generation/application, preserve the mode across tasks, and report mode output. Added `CODING_AGENT_MODE`, CLI initial state, and `AgentState.agent_mode`. Added `tests/test_agent_modes.py` (25 tests). 178 tests passing. |
 | 10 | Phase 7 — File Operations & Change Safety + Git tools | done | Added strict approved-root path resolution with traversal and symlink/junction escape rejection (`tools/path_utils.py`), encoding/BOM/newline-preserving atomic I/O (`tools/text_io.py`), numbered backups, pre-write diffs, pre/post syntax validation with byte-exact restore on failure (`tools/edit_ops.py`), and a session `ChangeJournal` (`tools/change_tracker.py`) with conflict-aware reverse rollback and partial-apply-batch rollback. Final reports list validation errors, tracked changes, and rollback strategy. Added read-only `git_status`/`git_diff`/`git_log` and approval-gated session-verified `git_restore` (`tools/git_ops.py`); starter set is now 13 tools including Git inspection; runtime requires Git inspection before mutating a dirty repo; never auto-commits/pushes/discards unrelated changes. Added `tests/test_file_safety.py` (17 tests) and `tests/test_git_ops.py` (14 tests). 209 tests passing (2 skipped: file symlink privilege unavailable). |
-| 11 | Phase 8 — Verification and Recovery lifecycle | partial | `validate_changes` node exists (syntax checks, tests, direct execution, retry limit). Gaps vs spec: no lint/format verification step, no diff inspection in verification, no structured recovery loop beyond retry-to-propose. |
+| 11 | Phase 8 — Verification and Recovery lifecycle | done | Added `verification.py` implementing the lifecycle: inspect modified files, diff from the session change journal, syntax checks, relevant tests (or direct execution when no suite exists), explicitly configured lint/format checks, and error aggregation. State stores structured evidence (`verification_steps`, `verification_diff`, `tests_executed`, `tests_status`, `lint_status`, `lint_results`); tests/lint are only reported passed when actually executed successfully. Failed verification feeds errors/steps/diff into the correction prompt, increments a bounded retry counter, and routes new modifications through approval. Final report covers changed/created/modified/deleted files, verification, tests executed and passed/failed, lint, decisions, remaining issues, and rejected/skipped operations. Added `tests/test_verification.py` (17 tests). 226 tests passing. |
 
 ## Baseline (state before this tracker was created)
 
@@ -387,3 +387,52 @@ foundations; close the listed gaps.
   `compileall` clean; changed files formatted with Black.
 - **Next step: Phase 8 — Improve Verification and Recovery** (row 11; not
   started in this session).
+
+### 2026-12-15 — Step 10 (Phase 8) completed
+
+- Added `src/coding_agent/verification.py` implementing the verification
+  lifecycle as a structured `VerificationReport`:
+  - Inspect every modified file (existence, readability, encoding, line count);
+    approved deletions are expected to be absent.
+  - Generate a bounded unified diff from the exact before/after bytes in the
+    session change journal.
+  - Run syntax checks on every existing modified file.
+  - Run the project's tests when test files exist (recording stdout/stderr/
+    return code), or execute modified Python entry files directly when no suite
+    exists.
+  - Run linters/formatters only when the project explicitly configures them
+    (`[tool.ruff]`, `[tool.black]`, `[tool.pylint]`, `.flake8`, `ruff.toml`,
+    `.pylintrc`, `[flake8]` in setup.cfg/tox.ini). A missing tool is recorded as
+    skipped, never passed.
+  - Aggregate all errors into an `errors` inspection step.
+- Rewrote `graph/nodes.validate_changes` to drive that lifecycle, copy the
+  evidence onto `AgentState`, print concise results, and emit a
+  `verification_result` event. Failures now increment `retry_count` (bounded by
+  `max_retries`) so `route_after_validate` cannot loop indefinitely; the
+  retry prompt now receives `validation_errors`, `verification_steps`, and the
+  verification diff for correction.
+- Added state fields: `verification_steps`, `verification_diff`,
+  `tests_executed`, `tests_status`, `lint_status`, `lint_results`,
+  `created_files`, `rejected_operations`, `skipped_operations`; updated
+  `cli.create_initial_state()` and `prepare_next_task`.
+- Tracked created files in `apply_changes` (restored on batch rollback) and in
+  the `agent_loop` node; recorded rejected operations in `request_approval`
+  and skipped operations for unsupported/invalid/denied/preview-failed/
+  apply-failed operations.
+- Expanded `final_report` to report: what changed (with backups), files
+  created/modified/deleted, verification check counts and non-passing steps,
+  tests executed and their status, test/lint excerpts, important
+  implementation decisions, remaining issues (including rollback conflicts),
+  rejected and skipped operations, and the rollback strategy. It never claims
+  tests passed unless they were executed successfully.
+- Added `tests/test_verification.py` (17 tests) covering fatal syntax errors,
+  executed passing/failing tests, no-suite honesty, unavailable runners,
+  configured/missing linters, journal diffs, missing files, bounded retries,
+  routing, correction context, final-report sections, and rejected/created
+  operation tracking.
+- Updated `README.md` and `docs/architecture-assessment.md`.
+- Tests: `uv run python -m unittest discover -s tests` -> **226 passing**
+  (2 skipped: file symlink creation unavailable without privileges).
+  `compileall` clean; changed files formatted with Black.
+- **Next step: Phase 9 — Add Observability and Debugging** (not started in
+  this session).

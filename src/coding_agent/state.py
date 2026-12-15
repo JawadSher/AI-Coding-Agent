@@ -103,6 +103,35 @@ class AgentState(BaseModel):
     validation_status: str = Field(
         default="pending", description="pending | passed | failed"
     )
+    verification_steps: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Structured verification evidence (inspect/diff/syntax/tests/lint)",
+    )
+    verification_diff: str = Field(
+        default="", description="Unified diff generated for the applied changes"
+    )
+    tests_executed: bool = Field(
+        default=False, description="Whether a test command actually ran"
+    )
+    tests_status: str = Field(
+        default="not_run",
+        description="not_run | unavailable | passed | failed",
+    )
+    lint_status: str = Field(
+        default="not_configured",
+        description="not_configured | skipped | passed | failed",
+    )
+    lint_results: str = Field(default="", description="Linter/formatter output")
+    created_files: list[str] = Field(
+        default_factory=list, description="Files created during this session"
+    )
+    rejected_operations: list[str] = Field(
+        default_factory=list, description="Operations rejected by the developer"
+    )
+    skipped_operations: list[str] = Field(
+        default_factory=list,
+        description="Operations skipped because they were denied, invalid, or failed",
+    )
 
     # Retry management
     retry_count: int = Field(

@@ -299,6 +299,21 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 > as potentially destructive. See `UPGRADE_PROGRESS.md` row 10,
 > `tests/test_file_safety.py`, and `tests/test_git_ops.py`.
 
+> **Phase 8 update:** `verification.py` implements the verification lifecycle:
+> inspect modified files, generate a diff from the change journal, run syntax
+> checks, run the project's tests (or direct execution when no suite exists),
+> run explicitly configured linters/formatters, and aggregate errors. The graph
+> stores structured evidence (`verification_steps`, `verification_diff`,
+> `tests_executed`, `tests_status`, `lint_status`, `lint_results`). Test and
+> lint success are only reported when a command actually ran and succeeded;
+> missing suites/tools are reported as `not_run`/`skipped`. Failed verification
+> feeds the errors, steps, and diff into the correction prompt, increments the
+> bounded retry counter, and routes additional modifications back through
+> approval. The final report now covers what changed, created/modified/deleted
+> files, verification, tests executed and passed/failed, lint, implementation
+> decisions, remaining issues, and rejected/skipped operations. See
+> `UPGRADE_PROGRESS.md` row 11 and `tests/test_verification.py`.
+
 ## 11. Recommended implementation order (per upgrades.md)
 
 1. **Phase 1** — registry hardening: categories + curated starter set (W5),
@@ -314,7 +329,7 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
    conversation management + compaction (W7, W10).
 6. **Phase 6** (done) — agent modes with runtime-enforced tool filtering (W11).
 7. **Phase 7** (done) — Git tools, encoding preservation, session rollback (W14).
-8. **Phase 8** — verification lifecycle: diff inspection, lint/format,
+8. **Phase 8** (done) — verification lifecycle: diff inspection, lint/format,
    structured recovery (W12).
 
 Preserve working functionality throughout: every phase keeps the existing
