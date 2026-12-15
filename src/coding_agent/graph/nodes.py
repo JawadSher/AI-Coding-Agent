@@ -48,7 +48,12 @@ from ..ui.console import console
 from ..ui.prompts import command_help, parse_command, prompt_input, set_mode
 from ..ui.theme import THEMES
 from ..ui.theme_manager import theme_manager
-from ..ui.components import render_verification
+from ..ui.components import (
+    render_response,
+    render_task_summary,
+    render_verification,
+    status,
+)
 
 
 def append_task_summary(state: AgentState, summary: str) -> None:
@@ -326,7 +331,7 @@ def user_input(state: AgentState) -> AgentState:
 
 def analyze_request(state: AgentState) -> AgentState:
     """Classify obvious paths and errors without spending an LLM request."""
-    console.print("\nAnalyzing your request...")
+    status("Analyzing request", "running")
     text = state.user_request
     direct_path = Path(text.strip().strip("\"'"))
     if direct_path.is_dir():
@@ -452,7 +457,7 @@ def extract_mentioned_file(text: str, project_root: Path) -> Path | None:
 
 def inspect_project(state: AgentState) -> AgentState:
     """Explore the project structure and gather dependency/config information."""
-    console.print("Inspecting the project...")
+    status("Inspecting project context", "running")
     target = state.user_request
     target_path = Path(target)
     traceback_match = re.search(r'File "([^"]+)", line ', target)
@@ -595,7 +600,7 @@ def inspect_project(state: AgentState) -> AgentState:
 
 def investigate_error(state: AgentState) -> AgentState:
     """Analyze terminal errors/tracebacks and inspect relevant code."""
-    console.print("Investigating the error...")
+    status("Investigating reported error", "running")
     error = state.error_message or state.user_request
     if not error:
         state.execution_status = "no_error_to_investigate"
@@ -631,7 +636,7 @@ def investigate_error(state: AgentState) -> AgentState:
 
 def research_problem(state: AgentState) -> AgentState:
     """Optionally research the problem using Tavily web search."""
-    console.print("Checking current technical references...")
+    status("Checking technical references", "running")
     query = state.root_cause or state.user_request
     if not query:
         state.execution_status = "nothing_to_research"
@@ -769,7 +774,7 @@ def agent_loop(state: AgentState) -> AgentState:
 
     if result.status == "llm_error":
         emit_event("agent_loop_error", error=result.error, step=result.steps)
-        state.execution_status = "agent_loop_complete"
+        state.execution_status = f"agent_loop_failed: {result.error}"
     elif result.status == "max_steps":
         state.execution_status = "agent_loop_limit"
         append_task_summary(
@@ -802,7 +807,7 @@ def agent_loop(state: AgentState) -> AgentState:
 
 def propose_solution(state: AgentState) -> AgentState:
     """Propose a solution based on gathered information."""
-    console.print("Preparing a focused solution...")
+    status("Preparing a focused response", "running")
     mode = get_mode(state.agent_mode)
     state.agent_mode = mode.name
     target_file = state.dependency_info.get("target_file") or state.current_file
@@ -916,7 +921,7 @@ def propose_solution(state: AgentState) -> AgentState:
             else "Prepared a focused solution proposal and kept the proposal for approval."
         ),
     )
-    console.print("Solution proposal ready.")
+    status("Response ready for review", "success")
     return state
 
 
@@ -937,7 +942,7 @@ def request_approval(state: AgentState) -> AgentState:
         )
         return state
 
-    console.print("\nGenerating the file-operation plan...")
+    status("Preparing approved file operations", "running")
     operations = generate_edit_operations(state)
     state.planned_operations = operations
     state.approved_operations = []
@@ -1436,7 +1441,7 @@ def apply_changes(state: AgentState) -> AgentState:
         state.execution_status = "changes_already_applied"
         state.validation_status = "passed"
         return state
-    console.print("\nApplying approved file operations...")
+    status("Applying approved changes", "running")
     policy = _policy(state)
 
     journal = state.change_journal
@@ -1635,7 +1640,7 @@ def validate_changes(state: AgentState) -> AgentState:
     ``route_after_validate`` can request a correction through the normal
     proposal/approval flow, up to the configured limit.
     """
-    console.print("Validating the changes...")
+    status("Verifying changed files", "running")
     project_dir = state.project_directory or str(Path.cwd())
     state.validation_errors = []
     state.verification_steps = []
@@ -1957,127 +1962,24 @@ def _implementation_decisions(state: AgentState) -> list[str]:
     return decisions
 
 
-def _report_verification(state: AgentState) -> None:
-    render_verification(state)
-    counts = {"passed": 0, "failed": 0, "skipped": 0}
-    for step in state.verification_steps:
-        status = str(step.get("status", ""))
-        if status in counts:
-            counts[status] += 1
-    console.print(
-        "  Verification checks: "
-        f"{counts['passed']} passed, {counts['failed']} failed, "
-        f"{counts['skipped']} skipped"
-    )
-    for step in state.verification_steps:
-        if step.get("status") == "passed":
-            continue
-        console.print(
-            f"    - {step.get('name')}: {step.get('status')} " f"({step.get('detail')})"
-        )
-    if state.verification_diff:
-        console.print(
-            f"  Diff: {len(state.verification_diff)} characters generated "
-            "(stored in state.verification_diff)"
-        )
-
-
 def final_report(state: AgentState) -> AgentState:
-    """Provide a complete final report of changes, verification, and issues."""
+    """Display a compact task summary and record detailed completion metadata."""
     mode = get_mode(state.agent_mode)
     state.agent_mode = mode.name
-    modified = ", ".join(state.modified_files) if state.modified_files else "None"
-    deleted = ", ".join(state.deleted_paths) if state.deleted_paths else "None"
     created_paths = _created_paths(state)
-    created = ", ".join(created_paths) if created_paths else "None"
     append_task_summary(
         state,
         f"Finalized task: mode={mode.name}, validation={state.validation_status}, "
         f"modified files={len(state.modified_files)}, "
         f"deleted paths={len(state.deleted_paths)}.",
     )
-    console.print("\nFINAL REPORT")
-    console.print(f"  Agent mode: {mode.name} ({mode.title})")
-    console.print(f"  Status: {state.execution_status}")
-    console.print(f"  Validation: {state.validation_status}")
-    console.print(f"  Retries: {state.retry_count}/{state.max_retries}")
-    console.print(f"  Permission mode: {state.permission_mode}")
-    console.print(f"  Agent steps: {state.agent_steps}")
-
-    console.print("\n  What changed:")
-    if state.change_summary:
-        for item in state.change_summary[:20]:
-            backup = item.get("backup")
-            suffix = f" (backup: {backup})" if backup else ""
-            console.print(f"    - {item.get('action')} {item.get('path')}{suffix}")
-        if len(state.change_summary) > 20:
-            console.print(f"    - ... (+{len(state.change_summary) - 20} more)")
-    else:
-        console.print("    - No tracked file changes.")
-    console.print(f"  Files created: {created}")
-    console.print(f"  Files modified: {modified}")
-    console.print(f"  Paths deleted: {deleted}")
-
-    console.print("\n  Verification:")
-    _report_verification(state)
-    console.print(
-        f"  Tests executed: {'yes' if state.tests_executed else 'no'} "
-        f"(status: {state.tests_status})"
-    )
-    if state.test_results:
-        console.print("  Test output (excerpt):")
-        console.print(_excerpt(state.test_results))
-    console.print(f"  Lint/format: {state.lint_status}")
-    if state.lint_results:
-        console.print(_excerpt(state.lint_results, limit=8))
-
-    console.print("\n  Important implementation decisions:")
-    for decision in _implementation_decisions(state):
-        console.print(f"    - {decision}")
-
-    console.print("\n  Remaining issues:")
     remaining = _remaining_issues(state)
-    if remaining:
-        for issue in remaining:
-            console.print(f"    - {issue}")
-    else:
-        console.print("    - None reported.")
-
-    console.print("\n  Rejected operations:")
-    if state.rejected_operations:
-        for operation in state.rejected_operations:
-            console.print(f"    - {operation}")
-    else:
-        console.print("    - None.")
-    console.print("  Skipped operations:")
-    if state.skipped_operations:
-        for operation in state.skipped_operations:
-            console.print(f"    - {operation}")
-    else:
-        console.print("    - None.")
-
-    if state.change_summary:
-        console.print(
-            "\n  Rollback strategy: session rollback restores exact original bytes "
-            "in reverse order and reports conflicts instead of overwriting later "
-            "user edits (rollback_changes(state) or "
-            "AgentSession.rollback_changes())."
-        )
-    if state.rollback_result:
-        console.print(
-            "  Rollback: "
-            f"{'success' if state.rollback_result.get('success') else 'incomplete'}"
-        )
-    console.print(
-        f"\n  Context: ~{state.context_tokens} tokens, "
-        f"{state.context_compactions} compaction(s)"
-    )
     if not mode.allows_writes:
         output = (
             state.proposed_changes or state.agent_findings or "No output produced."
         ).strip()
-        console.print(f"  {mode.title} mode output:\n{output}")
-    console.print("  Full details: response.md | events.jsonl\n")
+        render_response(output, heading=f"{mode.title} response")
+    render_task_summary(state)
     emit_event(
         "final_report",
         agent_mode=mode.name,
@@ -2093,5 +1995,11 @@ def final_report(state: AgentState) -> AgentState:
         context_compactions=state.context_compactions,
         execution_status=state.execution_status,
         completed=state.validation_status == "passed",
+        change_summary=state.change_summary,
+        verification_steps=state.verification_steps,
+        implementation_decisions=_implementation_decisions(state),
+        rejected_operations=state.rejected_operations,
+        skipped_operations=state.skipped_operations,
+        rollback_result=state.rollback_result,
     )
     return state

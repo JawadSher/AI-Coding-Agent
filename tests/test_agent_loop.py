@@ -71,7 +71,7 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(result.agent_findings, "Nothing to explore.")
         self.assertEqual(result.agent_steps, 1)
 
-    def test_loop_failure_falls_back_gracefully(self) -> None:
+    def test_loop_failure_is_reported_without_a_second_provider_request(self) -> None:
         class _Boom:
             def chat_with_tools(self, messages, tools, **kwargs):
                 raise RuntimeError("provider unavailable")
@@ -80,7 +80,9 @@ class AgentLoopTests(unittest.TestCase):
         with patch("coding_agent.graph.nodes.LLMClient", return_value=_Boom()):
             result = agent_loop(state)
 
-        self.assertEqual(result.execution_status, "agent_loop_complete")
+        self.assertEqual(
+            result.execution_status, "agent_loop_failed: provider unavailable"
+        )
         self.assertEqual(result.agent_findings, "")
 
     def test_loop_skipped_when_disabled(self) -> None:

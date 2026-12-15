@@ -648,3 +648,27 @@ foundations; close the listed gaps.
   `python -m unittest discover -s tests` -> **260 passing, 2 skipped**;
   `python -m compileall -q src main.py tests` completed cleanly. All agent
   behavior tests use mocked LLM replies; no paid provider calls were made.
+
+### 2026-12-15 - Terminal UI refinement
+
+- Replaced the framed startup block with the scaled ASCII/ANSI-derived
+  `assets/hashcode.ans` wordmark and compact project/mode/theme identity.
+- Added a composer toolbar showing mode, permission setting, model, and
+  Enter/Ctrl+Enter shortcuts. Interactive prompts now display their supplied
+  labels, including approval questions.
+- Unified node progress markers and replaced the long terminal final report
+  with a compact result summary. Detailed verification, decisions, rejected and
+  skipped operations remain in the structured completion event.
+- LLM tool-loop errors now stop the workflow at the first provider failure;
+  they display once in the task summary instead of triggering a second LLM
+  request through the legacy proposal fallback.
+- Tests: `python -m unittest discover -s tests` -> **260 passing, 2 skipped**;
+  `python -m compileall -q src main.py tests` completed cleanly.
+
+### 2026-12-16 - SVG terminal wordmark
+
+- Replaced the low-resolution ANSI-to-ASCII approximation with a standard
+  library rasterizer for `assets/hashcode.svg`. It renders the original gray
+  and white polygon paths as truecolor upper/lower terminal pixels while
+  preserving the SVG aspect ratio. No rasterization dependency was added.
+- Focused UI logo/header tests: **2 passed**; `compileall` clean.

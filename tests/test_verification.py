@@ -335,21 +335,13 @@ class FinalReportTests(unittest.TestCase):
         text = self._render(state)
 
         for expected in (
-            "What changed",
-            "created new.py",
-            "modified bad.py",
-            "Files created: new.py",
-            "Tests executed: no",
-            "not_run",
-            "bad.py: boom",
-            "Important implementation decisions",
-            "No tests were executed",
-            "Remaining issues",
-            "Rejected operations",
-            "CREATE_FILE x.py",
-            "Skipped operations",
-            "DELETE_FILE y.py: denied",
-            "Rollback strategy",
+            "Task summary",
+            "Changed: created new.py  |  modified bad.py",
+            "Validation: failed",
+            "Tests executed: no (status: not_run)",
+            "Issues: bad.py: boom",
+            "Rejected: 1  |  Skipped: 1",
+            "Full details: response.md",
         ):
             self.assertIn(expected, text)
         self.assertNotIn("Tests passed", text)

@@ -88,7 +88,7 @@ def _result_value(result: object, key: str, default: object = None) -> object:
 
 def main() -> None:
     """Run the AI Coding Agent continuously until the developer exits."""
-    from .ui import render_header, status
+    from .ui import render_header
     from .ui.prompts import get_mode, set_mode
 
     set_mode(normalize_mode(AGENT_MODE))
@@ -119,4 +119,3 @@ def main() -> None:
             modified_files=_result_value(result, "modified_files", []),
             deleted_paths=_result_value(result, "deleted_paths", []),
         )
-        status("Task complete. Starting a fresh task.", "success")

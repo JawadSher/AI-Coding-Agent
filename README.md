@@ -267,7 +267,12 @@ Never commit `.env` or paste API keys into source files or logs.
 
 ## Usage
 
-The interactive terminal uses a restrained monochrome theme by default. Use
+The interactive terminal opens with the scaled HashCode wordmark rendered from
+`assets/hashcode.svg`, a compact project/mode header, and an input footer that
+shows the active mode, permission setting, model, and keyboard shortcuts. Press
+Enter to send and Ctrl+Enter to add a line. Task results use compact summaries;
+provider errors are shown once with their actionable reason. The interface uses
+a restrained monochrome theme by default. Use
 `/help` to see commands, `/theme` to list themes, and `/theme nord` (or
 `tokyo-night`, `catppuccin-mocha`, `dracula`, `monochrome`) to switch and save a
 preference. `/mode` displays the current mode; `/mode build`, `/mode plan`,
@@ -310,7 +315,7 @@ q
 
 You can also press `Ctrl+D` (or close the input stream) to exit immediately. The startup header lists these options. After a task finishes, the agent starts a new prompt automatically instead of closing, so use one of the exit commands to end the session. `Ctrl+C` while typing only cancels the current input.
 
-In an interactive terminal, press `Enter` to submit a request. Press `Ctrl+Enter` to insert a newline in the request. This uses the terminal's Ctrl+J/LF input code; terminal emulators that do not distinguish `Ctrl+Enter` from `Enter` may need a keybinding to send that code.
+In an interactive terminal, press `Enter` to submit a request. Press `Ctrl+J` to insert a newline in the request. Some terminals can map `Shift+Enter` to `Ctrl+J`; terminals that send the same key code for `Enter` and `Shift+Enter` need a terminal keybinding to distinguish them.
 
 ---
 

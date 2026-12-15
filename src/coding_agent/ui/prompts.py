@@ -4,6 +4,7 @@ import builtins
 import sys
 from dataclasses import dataclass
 from .console import console
+from ..config import GROQ_MODEL, PERMISSION_MODE
 from rich.text import Text
 from .theme_manager import theme_manager
 
@@ -19,6 +20,25 @@ except ImportError:  # pragma: no cover
 _session = None
 _mode = "build"
 _mode_overridden = False
+
+
+def _prompt_toolbar():
+    return [
+        ("class:toolbar.mode", f" {_mode.upper()} "),
+        ("class:toolbar", f" | {PERMISSION_MODE.upper()} | {GROQ_MODEL}  "),
+        ("class:toolbar.hint", "Ctrl+Enter newline  |  Enter send  |  /help"),
+    ]
+
+
+def _prompt_style():
+    return Style.from_dict(
+        {
+            "prompt": "bold #eeeeee",
+            "bottom-toolbar": "bg:#202020 #888888",
+            "toolbar.mode": "bg:#303030 #ffffff bold",
+            "toolbar.hint": "bg:#202020 #777777",
+        }
+    )
 
 
 def _multiline_key_bindings():
@@ -70,18 +90,18 @@ def prompt_input(message: str, *, input_fn=None) -> str:
         except OSError, RuntimeError:
             history = None
         try:
-            _session = PromptSession(
-                history=history, style=Style.from_dict({"prompt": "bold"})
-            )
+            _session = PromptSession(history=history, style=_prompt_style())
         except Exception:
             # Some embedded terminals report TTY input without exposing a usable
             # native console. Fall back to ordinary input in that case.
             return _plain_input(message)
     try:
+        prompt_label = message.strip() or "›"
         return _session.prompt(
-            [("class:prompt", "> ")],
+            [("class:prompt", f"{prompt_label} ")],
             multiline=False,
             key_bindings=_multiline_key_bindings(),
+            bottom_toolbar=_prompt_toolbar(),
         )
     except KeyboardInterrupt:
         console.print(Text("\nInput cancelled.", style="warning"))

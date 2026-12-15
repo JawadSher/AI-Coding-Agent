@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from rich.console import Console
 from prompt_toolkit import PromptSession
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
@@ -26,6 +27,7 @@ from coding_agent.ui.console import make_console
 from coding_agent.ui.prompts import parse_command, prompt_input
 from coding_agent.ui.theme import THEMES
 from coding_agent.ui.theme_manager import ThemeManager, config_path
+from coding_agent.ui.logo import load_logo
 
 
 class ThemeTests(unittest.TestCase):
@@ -107,9 +109,11 @@ class PromptTests(unittest.TestCase):
 
         class RecordingSession:
             def __init__(self):
+                self.args = None
                 self.kwargs = None
 
-            def prompt(self, *_args, **kwargs):
+            def prompt(self, *args, **kwargs):
+                self.args = args
                 self.kwargs = kwargs
                 return "Hi what you can do for me"
 
@@ -122,7 +126,11 @@ class PromptTests(unittest.TestCase):
             result = prompt_input("prompt> ")
 
         self.assertEqual(result, "Hi what you can do for me")
+        self.assertEqual(session.args[0], [("class:prompt", "prompt> ")])
         self.assertFalse(session.kwargs["multiline"])
+        toolbar = "".join(text for _style, text in session.kwargs["bottom_toolbar"])
+        self.assertIn("Ctrl+Enter", toolbar)
+        self.assertIn("Enter send", toolbar)
         binding = session.kwargs["key_bindings"].get_bindings_for_keys(
             (prompts.Keys.ControlJ,)
         )[0]
@@ -178,15 +186,56 @@ class RenderTests(unittest.TestCase):
             render_header("D:/HashCode", "build")
         rendered = output.getvalue()
         for expected in (
+            "#hashcode",
+            "AI CODING AGENT",
+            "BUILD",
             "HashCode",
-            "Exit:",
             "/exit",
-            "quit",
-            "Ctrl+D",
-            "Commands:",
             "/help",
         ):
             self.assertIn(expected, rendered)
+
+    def test_terminal_logo_scales_to_requested_width(self) -> None:
+        logo = load_logo(32)
+        self.assertIsNotNone(logo)
+        rows = logo.plain.splitlines()
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(len(line) == 32 for line in rows))
+        self.assertTrue(all(set(line) == {"▀"} for line in rows))
+
+        output = io.StringIO()
+        Console(
+            file=output,
+            force_terminal=True,
+            color_system="truecolor",
+            legacy_windows=False,
+            no_color=False,
+        ).print(logo)
+        rendered = output.getvalue()
+        self.assertIn("\x1b[38;2;255;255;255;", rendered)
+        self.assertIn("48;2;119;119;119m", rendered)
+
+    def test_task_summary_surfaces_provider_failure_without_verbose_report(self):
+        from coding_agent.ui.components import render_task_summary
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            render_task_summary(
+                AgentState(
+                    execution_status=(
+                        "proposal_failed: Groq rate limit reached (HTTP 429); "
+                        "check quota or retry later."
+                    ),
+                    agent_mode="build",
+                    validation_status="pending",
+                    tests_status="not_run",
+                )
+            )
+        rendered = output.getvalue()
+        self.assertIn("Request stopped", rendered)
+        self.assertIn("Groq rate limit reached (HTTP 429)", rendered)
+        self.assertIn("No files changed.", rendered)
+        self.assertNotIn("Important implementation decisions", rendered)
 
     def test_approval_error_and_verification_render(self):
         request = ApprovalRequest(
