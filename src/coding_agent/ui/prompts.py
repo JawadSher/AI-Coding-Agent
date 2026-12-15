@@ -10,13 +10,28 @@ from .theme_manager import theme_manager
 try:
     from prompt_toolkit import PromptSession
     from prompt_toolkit.history import FileHistory
+    from prompt_toolkit.key_binding import KeyBindings
+    from prompt_toolkit.keys import Keys
     from prompt_toolkit.styles import Style
 except ImportError:  # pragma: no cover
-    PromptSession = FileHistory = Style = None
+    PromptSession = FileHistory = KeyBindings = Keys = Style = None
 
 _session = None
 _mode = "build"
 _mode_overridden = False
+
+
+def _multiline_key_bindings():
+    """Bind terminal Ctrl+Enter (Control-J/LF) to insert a newline."""
+    if KeyBindings is None:
+        return None
+    bindings = KeyBindings()
+
+    @bindings.add(Keys.ControlJ)
+    def _insert_newline(event) -> None:
+        event.current_buffer.insert_text("\n")
+
+    return bindings
 
 
 def set_mode(mode: str) -> None:
@@ -63,7 +78,11 @@ def prompt_input(message: str, *, input_fn=None) -> str:
             # native console. Fall back to ordinary input in that case.
             return _plain_input(message)
     try:
-        return _session.prompt([("class:prompt", "> ")], multiline=True)
+        return _session.prompt(
+            [("class:prompt", "> ")],
+            multiline=False,
+            key_bindings=_multiline_key_bindings(),
+        )
     except KeyboardInterrupt:
         console.print(Text("\nInput cancelled.", style="warning"))
         return ""

@@ -310,6 +310,8 @@ q
 
 You can also press `Ctrl+D` (or close the input stream) to exit immediately. The startup header lists these options. After a task finishes, the agent starts a new prompt automatically instead of closing, so use one of the exit commands to end the session. `Ctrl+C` while typing only cancels the current input.
 
+In an interactive terminal, press `Enter` to submit a request. Press `Ctrl+Enter` to insert a newline in the request. This uses the terminal's Ctrl+J/LF input code; terminal emulators that do not distinguish `Ctrl+Enter` from `Enter` may need a keybinding to send that code.
+
 ---
 
 ## Example Inputs

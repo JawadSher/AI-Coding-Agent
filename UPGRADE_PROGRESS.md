@@ -633,3 +633,18 @@ foundations; close the listed gaps.
   input only) and added a UI render test.
 - Tests: `uv run python -m unittest discover -s tests` -> **258 passing**
   (2 skipped: file symlink creation unavailable).
+
+### 2026-12-15 - Submit-on-Enter input fix
+
+- Investigated the reported blank response after typing at the terminal prompt.
+  The TTY prompt used `prompt_toolkit` with `multiline=True`, so Enter inserted
+  a newline and never returned the request to the graph. The actual pending
+  tracker in this checkout is `UPGRADE_PROGRESS.md`; `PENDING_UPGRADES.md` is
+  absent.
+- Changed the interactive prompt to submit on Enter and added Ctrl+Enter
+  (terminal Ctrl+J/LF) as an explicit newline insertion key. Updated README
+  input guidance and added UI regression tests for both behaviors.
+- Validation: `python -m unittest tests.test_ui` -> **12 passing**;
+  `python -m unittest discover -s tests` -> **260 passing, 2 skipped**;
+  `python -m compileall -q src main.py tests` completed cleanly. All agent
+  behavior tests use mocked LLM replies; no paid provider calls were made.

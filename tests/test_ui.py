@@ -8,7 +8,12 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+
+from prompt_toolkit import PromptSession
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
 from coding_agent.permissions.approval import ApprovalManager, ApprovalRequest
 from coding_agent.state import AgentState
@@ -96,6 +101,49 @@ class PromptTests(unittest.TestCase):
         ):
             with self.assertRaises(EOFError):
                 prompt_input("› ")
+
+    def test_terminal_enter_submits_and_control_enter_inserts_newline(self):
+        from coding_agent.ui import prompts
+
+        class RecordingSession:
+            def __init__(self):
+                self.kwargs = None
+
+            def prompt(self, *_args, **kwargs):
+                self.kwargs = kwargs
+                return "Hi what you can do for me"
+
+        session = RecordingSession()
+        with (
+            patch("coding_agent.ui.prompts.PromptSession", object),
+            patch("coding_agent.ui.prompts._session", session),
+            patch("coding_agent.ui.prompts.sys.stdin.isatty", return_value=True),
+        ):
+            result = prompt_input("prompt> ")
+
+        self.assertEqual(result, "Hi what you can do for me")
+        self.assertFalse(session.kwargs["multiline"])
+        binding = session.kwargs["key_bindings"].get_bindings_for_keys(
+            (prompts.Keys.ControlJ,)
+        )[0]
+        buffer = SimpleNamespace(text="")
+        buffer.insert_text = lambda text: setattr(buffer, "text", text)
+        binding.handler(SimpleNamespace(current_buffer=buffer))
+        self.assertEqual(buffer.text, "\n")
+
+    def test_prompt_toolkit_submits_multiline_text_after_control_enter(self):
+        from coding_agent.ui import prompts
+
+        with create_pipe_input() as pipe_input:
+            session = PromptSession(input=pipe_input, output=DummyOutput())
+            pipe_input.send_text("first line\nsecond line\r")
+            with (
+                patch("coding_agent.ui.prompts._session", session),
+                patch("coding_agent.ui.prompts.sys.stdin.isatty", return_value=True),
+            ):
+                result = prompt_input("prompt> ")
+
+        self.assertEqual(result, "first line\nsecond line")
 
     def test_commands_are_handled_before_a_request_is_returned(self):
         from coding_agent.graph import nodes
