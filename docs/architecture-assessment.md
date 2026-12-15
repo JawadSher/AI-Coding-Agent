@@ -343,6 +343,15 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 > `route_after_validate` own the retry decision). `tests/test_architecture.py`
 > enforces these boundaries.
 
+> **Phase 12 update:** added `docs/architecture.md`, a complete architecture
+> reference with diagrams covering the overall component layout, graph
+> execution lifecycle, tool registry, native LLM tool calling, permission
+> system, approval workflow, context management, agent modes, verification and
+> recovery, plus step-by-step guides for adding a tool, adding a permission
+> rule, and running tests. The README now links to it and includes quick
+> extension recipes, the docs directory in the project tree, and per-module
+> test instructions.
+
 ## 11. Recommended implementation order (per upgrades.md)
 
 1. **Phase 1** — registry hardening: categories + curated starter set (W5),
@@ -365,6 +374,8 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 10. **Phase 10** (done) — LangGraph retained as orchestrator; explicit
     ownership boundary between graph state transitions and runtime tool
     execution, enforced by architecture tests.
+11. **Phase 12** (done) — documentation: architecture reference, diagrams,
+    and extension guides in `docs/architecture.md`, linked from the README.
 
 Preserve working functionality throughout: every phase keeps the existing
 nodes/tests green and extends rather than replaces.

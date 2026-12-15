@@ -45,6 +45,7 @@
 | 12 | Phase 9 - Add Observability and Debugging | done | Session-scoped structured events with `session_id`, recursive secret redaction (secret-named fields, API-key patterns, known config keys), value truncation, and `CODING_AGENT_DEBUG`-gated `debug.*` events. Lifecycle covered: `user_request`, `project_context_loaded`, `llm_request`/`llm_response`/`llm_error`, `tool_selected`, `arguments_validated`, `permission_decision`, `approval_result`, `tool_execution`, `tool_result`, `verification_result`, `retry`/`retry_exhausted`, `final_report`/`final_completion`. Debug mode logs observable decision inputs (tool surface, selected tool, argument keys, content-free previews, permission inputs/outcome) instead of claimed model reasoning. Added `tests/test_observability.py` (8 tests). 234 tests passing. |
 | 13 | Phase 10 - Preserve and Improve LangGraph Integration | done | Evaluated and retained LangGraph as the high-level workflow orchestrator. Documented explicit ownership: `graph/` owns state transitions/routing, `runtime/agent_loop.py` owns the LLM-tool loop, `runtime/tool_executor.py` owns tool-call validation/permission/approval/execution, and `tools/` owns tool implementations via `ToolRegistry.execute`. Removed duplicated/dead transition code (always-identical `route_after_analyze` branch replaced by a direct edge; unused `retry_or_finish` deleted). Added `tests/test_architecture.py` (8 tests) enforcing that the runtime imports neither the graph nor LangGraph, LangGraph is confined to `graph/builder.py`, the graph has one runtime entry point, and `chat_with_tools`/`execute_tool_calls` have single production call sites. 242 tests passing. |
 | 14 | Phase 11 - Testing Requirements | done | Audited the 242-test suite against every required area (tool registry, LLM client, agent runtime, permission engine, file operations) and filled the identified gaps: explicit tool retrieval/unknown lookup, LLM multiple-tool-call normalization, LLM provider-error propagation, sequential tool calls across turns, and runtime recovery after tool execution failure. All tests use mocked LLM responses and temporary project directories; none depend on paid API calls. 247 tests passing. |
+| 15 | Phase 12 - Documentation | done | Added `docs/architecture.md` covering overall architecture, the graph execution lifecycle, tool registry, native LLM tool calling, permission system, approval workflow, project context, agent modes, verification/recovery, and how to add a tool or permission rule and run tests, with Mermaid diagrams throughout. Updated the README with a documentation link, quick extension recipes, per-module test command, and the docs directory in the project tree; updated the architecture assessment. Documentation only - 247 tests remain passing. |
 
 ## Baseline (state before this tracker was created)
 
@@ -543,3 +544,39 @@ foundations; close the listed gaps.
   (2 skipped: file symlink creation unavailable without privileges).
   `compileall` clean; changed test files formatted with Black.
 - **Next step: Phase 12 - Documentation** (not started in this session).
+
+### 2026-12-15 — Step 14 (Phase 12) completed
+
+- Added `docs/architecture.md`, a complete architecture reference with a
+  table of contents and Mermaid diagrams covering:
+  1. Overall architecture and the ownership boundary.
+  2. The LangGraph agent execution lifecycle (node inventory + routing).
+  3. The tool registry (`ToolSpec` fields, categories, starter set, result
+     envelope).
+  4. Native LLM tool calling (request shape, normalized response, three-level
+     validation).
+  5. The permission system (decision ordering diagram, configurable rules).
+  6. The approval workflow (run-level, stage-level, typed deletion
+     confirmations, receipts).
+  7. Project context management (discovery, instructions, retrieval,
+     mentions, compaction).
+  8. Agent modes (Build/Plan/Explore/Review and their enforcement points).
+  9. The verification and recovery process (lifecycle, honesty rules,
+     bounded retries, rollback).
+  10. How to add a new tool (handler + `ToolSpec` + exposure + tests, with
+      code).
+  11. How to add a new permission rule (per-tool overrides, saved JSON,
+      command/path classes, precedence, tests).
+  12. How to run tests (full suite, one module, compileall, Black).
+  Plus a configuration reference table.
+- Updated `README.md`: linked the new architecture document, added the
+  `docs/` directory to the project tree, added per-module test instructions
+  and a note that tests use mocks and make no paid API calls, and added an
+  "Extending the Agent" section with quick add-a-tool and add-a-permission-rule
+  recipes.
+- Updated `docs/architecture-assessment.md` with a Phase 12 note and marked
+  Phase 12 done in the recommended order.
+- Documentation-only change; `uv run python -m unittest discover -s tests`
+  still reports **247 passing** (2 skipped: file symlink creation unavailable
+  without privileges). `compileall` clean.
+- **Next step: Phase 13+ per `upgrades.md`** (not started in this session).

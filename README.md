@@ -93,6 +93,8 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 
 ## Architecture
 
+Full architecture documentation with diagrams and extension guides lives in [docs/architecture.md](docs/architecture.md).
+
 ```mermaid
 flowchart TD
     A[User Input] --> B[Analyze Request]
@@ -160,6 +162,9 @@ coding-agent/
 ├── README.md
 ├── LICENSE
 ├── .env.example
+├── docs/
+│   ├── architecture.md
+│   └── architecture-assessment.md
 ├── dummy-project/
 │   └── src/
 ├── src/
@@ -584,11 +589,19 @@ Compile the project source:
 uv run python -m compileall -q src main.py tests
 ```
 
+Run one test module:
+
+```bash
+uv run python -m unittest discover -s tests -p "test_runtime.py" -v
+```
+
 Format Python source:
 
 ```bash
 uv run black src main.py tests
 ```
+
+Tests use mocked LLM responses and temporary directories; none make paid API calls. See [docs/architecture.md §12](docs/architecture.md#12-how-to-run-tests) for the full testing notes.
 
 ---
 
@@ -661,6 +674,27 @@ Git tools validate paths through the approved project root, reject `.git` intern
 - `detect_language`
 - `format_document`
 - `validate_syntax`
+
+---
+
+## Extending the Agent
+
+### Add a tool
+
+1. Implement a handler under `tools/` (return a dict; resolve path arguments with `resolve_project_path`).
+2. Register a `ToolSpec` in `_build_registry()` in `tools/registry.py` with a unique name, description, JSON schema, category, permission, risk, handler, and `read_only`.
+3. Expose it to the model through `STARTER_TOOL_NAMES` (Build) and/or the mode tool lists in `modes.py`.
+4. Add registry, runtime, and safety tests.
+
+Full walkthrough with code: [docs/architecture.md §10](docs/architecture.md#10-how-to-add-a-new-tool).
+
+### Add a permission rule
+
+- Per-tool override: `PermissionPolicy(tool_overrides={"replace_text": "ask"})`.
+- Saved JSON rules: `{"tool_decisions": {"replace_text": "allow"}}` loaded via `CODING_AGENT_PERMISSION_RULES_PATH`.
+- New command/path class: extend the `PermissionRules` patterns in `permissions/rules.py`.
+
+Hard security denials (project boundary, secret files, protected paths, dangerous commands) cannot be overridden by any rule. Full details: [docs/architecture.md §11](docs/architecture.md#11-how-to-add-a-new-permission-rule).
 
 ---
 
