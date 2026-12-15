@@ -43,6 +43,7 @@
 | 10 | Phase 7 — File Operations & Change Safety + Git tools | done | Added strict approved-root path resolution with traversal and symlink/junction escape rejection (`tools/path_utils.py`), encoding/BOM/newline-preserving atomic I/O (`tools/text_io.py`), numbered backups, pre-write diffs, pre/post syntax validation with byte-exact restore on failure (`tools/edit_ops.py`), and a session `ChangeJournal` (`tools/change_tracker.py`) with conflict-aware reverse rollback and partial-apply-batch rollback. Final reports list validation errors, tracked changes, and rollback strategy. Added read-only `git_status`/`git_diff`/`git_log` and approval-gated session-verified `git_restore` (`tools/git_ops.py`); starter set is now 13 tools including Git inspection; runtime requires Git inspection before mutating a dirty repo; never auto-commits/pushes/discards unrelated changes. Added `tests/test_file_safety.py` (17 tests) and `tests/test_git_ops.py` (14 tests). 209 tests passing (2 skipped: file symlink privilege unavailable). |
 | 11 | Phase 8 — Verification and Recovery lifecycle | done | Added `verification.py` implementing the lifecycle: inspect modified files, diff from the session change journal, syntax checks, relevant tests (or direct execution when no suite exists), explicitly configured lint/format checks, and error aggregation. State stores structured evidence (`verification_steps`, `verification_diff`, `tests_executed`, `tests_status`, `lint_status`, `lint_results`); tests/lint are only reported passed when actually executed successfully. Failed verification feeds errors/steps/diff into the correction prompt, increments a bounded retry counter, and routes new modifications through approval. Final report covers changed/created/modified/deleted files, verification, tests executed and passed/failed, lint, decisions, remaining issues, and rejected/skipped operations. Added `tests/test_verification.py` (17 tests). 226 tests passing. |
 | 12 | Phase 9 - Add Observability and Debugging | done | Session-scoped structured events with `session_id`, recursive secret redaction (secret-named fields, API-key patterns, known config keys), value truncation, and `CODING_AGENT_DEBUG`-gated `debug.*` events. Lifecycle covered: `user_request`, `project_context_loaded`, `llm_request`/`llm_response`/`llm_error`, `tool_selected`, `arguments_validated`, `permission_decision`, `approval_result`, `tool_execution`, `tool_result`, `verification_result`, `retry`/`retry_exhausted`, `final_report`/`final_completion`. Debug mode logs observable decision inputs (tool surface, selected tool, argument keys, content-free previews, permission inputs/outcome) instead of claimed model reasoning. Added `tests/test_observability.py` (8 tests). 234 tests passing. |
+| 13 | Phase 10 - Preserve and Improve LangGraph Integration | done | Evaluated and retained LangGraph as the high-level workflow orchestrator. Documented explicit ownership: `graph/` owns state transitions/routing, `runtime/agent_loop.py` owns the LLM-tool loop, `runtime/tool_executor.py` owns tool-call validation/permission/approval/execution, and `tools/` owns tool implementations via `ToolRegistry.execute`. Removed duplicated/dead transition code (always-identical `route_after_analyze` branch replaced by a direct edge; unused `retry_or_finish` deleted). Added `tests/test_architecture.py` (8 tests) enforcing that the runtime imports neither the graph nor LangGraph, LangGraph is confined to `graph/builder.py`, the graph has one runtime entry point, and `chat_with_tools`/`execute_tool_calls` have single production call sites. 242 tests passing. |
 
 ## Baseline (state before this tracker was created)
 
@@ -476,3 +477,38 @@ foundations; close the listed gaps.
   `compileall` clean; changed files formatted with Black.
 - **Next step: Phase 10 - Preserve and Improve LangGraph Integration** (not
   started in this session).
+
+### 2026-12-15 — Step 12 (Phase 10) completed
+
+- Evaluated the existing architecture against the Phase 10 options and kept
+  LangGraph as the high-level workflow orchestrator. No technical reason was
+  found to remove it: the graph already owns workflow state and routing, and
+  the dynamic tool loop already runs in a dedicated runtime component.
+- Documented the ownership boundary in `README.md` and
+  `docs/architecture-assessment.md`:
+  - `graph/` (builder, edges, nodes): workflow state transitions and routing.
+  - `runtime/agent_loop.py`: the LLM <-> tool conversation loop.
+  - `runtime/tool_executor.py`: tool-call validation, permission/approval
+    gating, and execution.
+  - `tools/` via `ToolRegistry.execute`: tool implementations and result
+    envelopes.
+  - `graph/nodes.apply_changes`: application of an already-approved,
+    deterministic operation batch (not a second LLM loop).
+- Removed duplicated/dead state-transition code:
+  - `edges.route_after_analyze` returned `inspect_project` on both branches;
+    the builder now uses a direct `analyze_request -> inspect_project` edge.
+  - Deleted the unused `retry_or_finish` node. `validate_changes` records
+    failures and consumes the retry budget; `route_after_validate` owns the
+    retry/finish decision, so there is one owner for that transition.
+- Added `tests/test_architecture.py` (8 tests) enforcing the boundary:
+  runtime files import neither the graph package nor LangGraph; LangGraph is
+  imported only by `graph/builder.py`; the compiled `StateGraph(AgentState)`
+  orchestrator remains; the `agent_loop` node contains exactly one
+  `run_agent_loop` call and no `while` loop; `run_agent_loop`,
+  `chat_with_tools`, and `execute_tool_calls` have single production call
+  sites; and the runtime is wired as exactly one graph node.
+- Tests: `uv run python -m unittest discover -s tests` -> **242 passing**
+  (2 skipped: file symlink creation unavailable without privileges).
+  `compileall` clean; changed files formatted with Black.
+- **Next step: Phase 11 - Testing Requirements** (not started in this
+  session).

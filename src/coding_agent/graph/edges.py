@@ -6,14 +6,6 @@ from ..modes import mode_allows_writes
 from ..state import AgentState
 
 
-def route_after_analyze(state: AgentState) -> str:
-    """Route after request analysis based on input category."""
-    category = state.dependency_info.get("input_category", "request")
-    if category == "error":
-        return "inspect_project"
-    return "inspect_project"
-
-
 def route_after_inspect(state: AgentState) -> str:
     """Route project inspection toward error analysis or the dynamic tool loop."""
     category = state.dependency_info.get("input_category", "request")

@@ -328,6 +328,21 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 > replies, and file contents are never logged. See `UPGRADE_PROGRESS.md`
 > row 12 and `tests/test_observability.py`.
 
+> **Phase 10 update:** LangGraph is retained as the high-level workflow
+> orchestrator. Ownership is now explicit and documented in the README:
+> `graph/` owns state transitions and routing, `runtime/agent_loop.py` owns the
+> LLM ↔ tool conversation loop, `runtime/tool_executor.py` owns tool-call
+> validation/permission/approval/execution, and `tools/` owns tool
+> implementations through `ToolRegistry.execute`. The runtime does not import
+> the graph or LangGraph, and the graph has exactly one entry into the runtime
+> (`nodes.agent_loop` -> `run_agent_loop`). The classic approved-operation path
+> is not a duplicate LLM loop; it applies a deterministic approved batch. Dead
+> duplicated transition code was removed (the always-identical
+> `route_after_analyze` branch is now a direct edge, and the unused
+> `retry_or_finish` node was deleted since `validate_changes` +
+> `route_after_validate` own the retry decision). `tests/test_architecture.py`
+> enforces these boundaries.
+
 ## 11. Recommended implementation order (per upgrades.md)
 
 1. **Phase 1** — registry hardening: categories + curated starter set (W5),
@@ -347,6 +362,9 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
    structured recovery (W12).
 9. **Phase 9** (done) — observability: session-scoped structured events,
    redaction, and debug-mode decision metadata.
+10. **Phase 10** (done) — LangGraph retained as orchestrator; explicit
+    ownership boundary between graph state transitions and runtime tool
+    execution, enforced by architecture tests.
 
 Preserve working functionality throughout: every phase keeps the existing
 nodes/tests green and extends rather than replaces.

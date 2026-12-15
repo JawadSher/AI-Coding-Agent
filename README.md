@@ -134,6 +134,20 @@ The agent maintains state across nodes for:
 - Retrieved relevant code, inspected files, context token estimate, and compaction count
 - Verification evidence, test/lint status, and created/rejected/skipped operation tracking
 
+### Orchestration and Ownership
+
+LangGraph remains the high-level workflow orchestrator. The dynamic LLM tool-calling loop is one runtime component invoked from one graph node, not a second workflow implemented beside the graph.
+
+| Concern | Single owner |
+|---|---|
+| Workflow state transitions and routing | `graph/` (`builder.py`, `edges.py`, `nodes.py`) |
+| LLM ↔ tool conversation loop | `runtime/agent_loop.py` |
+| Tool-call validation, permission/approval gating, execution | `runtime/tool_executor.py` |
+| Tool implementations and result envelopes | `tools/` through `ToolRegistry.execute` |
+| Applying an approved batch of edit operations | `graph/nodes.apply_changes` (same registry) |
+
+The runtime has no dependency on LangGraph or on the graph package. The graph's only entry into the runtime is `nodes.agent_loop`, which calls `run_agent_loop` once and maps its structured result onto `AgentState`. The classic proposal/approval path is not a second LLM loop: it applies an already-approved, deterministic list of operations. `tests/test_architecture.py` enforces these boundaries.
+
 ---
 
 ## Project Structure

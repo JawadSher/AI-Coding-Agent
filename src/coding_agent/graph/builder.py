@@ -40,15 +40,8 @@ def build_graph() -> StateGraph:
         },
     )
 
-    # Conditional edges
-    workflow.add_conditional_edges(
-        "analyze_request",
-        edges.route_after_analyze,
-        {
-            "investigate_error": "investigate_error",
-            "inspect_project": "inspect_project",
-        },
-    )
+    # Every input category is inspected before routing onward.
+    workflow.add_edge("analyze_request", "inspect_project")
     workflow.add_conditional_edges(
         "investigate_error",
         edges.route_after_investigate,

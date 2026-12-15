@@ -1800,26 +1800,6 @@ def prepare_next_task(state: AgentState) -> AgentState:
     return state
 
 
-def retry_or_finish(state: AgentState) -> AgentState:
-    """Decide whether to retry or finish based on validation and retry count."""
-    if state.validation_status == "passed":
-        state.execution_status = "completed"
-        append_task_summary(state, "Task completed successfully after validation.")
-        return "final_report"
-
-    if state.retry_count >= state.max_retries:
-        state.execution_status = "max_retries_reached"
-        return "final_report"
-
-    state.retry_count += 1
-    state.execution_status = f"retry_{state.retry_count}"
-    append_task_summary(
-        state,
-        f"Validation failed; starting controlled retry {state.retry_count}/{state.max_retries}.",
-    )
-    return "propose_solution"
-
-
 def _excerpt(text: str, limit: int = 12) -> str:
     """Return a short, indented excerpt of potentially long command output."""
     lines = [line for line in str(text or "").splitlines() if line.strip()]
