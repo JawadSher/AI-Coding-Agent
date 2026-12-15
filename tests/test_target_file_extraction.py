@@ -14,6 +14,9 @@ from coding_agent.graph.nodes import (
 from coding_agent.graph.edges import route_after_validate
 from coding_agent.state import AgentState
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DUMMY_PROJECT = REPO_ROOT / "dummy-project"
+
 
 class TargetFileExtractionTests(unittest.TestCase):
     def test_splits_first_and_second_tasks(self) -> None:
@@ -32,7 +35,7 @@ class TargetFileExtractionTests(unittest.TestCase):
         )
 
     def test_resolves_filename_mentioned_without_full_path(self) -> None:
-        project = Path(r"D:\Coding-Agent")
+        project = REPO_ROOT
         target = extract_mentioned_file(
             "fix all bugs in calculator.py",
             project,
@@ -43,7 +46,7 @@ class TargetFileExtractionTests(unittest.TestCase):
         )
 
     def test_extracts_quoted_absolute_windows_path(self) -> None:
-        target = r"D:\Coding-Agent\dummy-project\src\calculator.py"
+        target = str(DUMMY_PROJECT / "src" / "calculator.py")
         if not Path(target).is_file():
             self.skipTest("dummy-project calculator not available")
 
@@ -52,7 +55,7 @@ class TargetFileExtractionTests(unittest.TestCase):
         self.assertEqual(result, Path(target).resolve())
 
     def test_inspect_project_loads_complete_target_file(self) -> None:
-        target = r"D:\Coding-Agent\dummy-project\src\calculator.py"
+        target = str(DUMMY_PROJECT / "src" / "calculator.py")
         if not Path(target).is_file():
             self.skipTest("dummy-project calculator not available")
 

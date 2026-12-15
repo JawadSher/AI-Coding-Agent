@@ -61,7 +61,7 @@ class ValidationLoopTests(unittest.TestCase):
             self.assertLessEqual(result.retry_count, 5)
 
     def test_broken_python_execution_fails_validation(self) -> None:
-        project = Path(r"D:\Coding-Agent\dummy-project")
+        project = Path(__file__).resolve().parents[1] / "dummy-project"
         target = project / "src" / "utils.py"
         if not target.is_file():
             self.skipTest("dummy-project utils not available")

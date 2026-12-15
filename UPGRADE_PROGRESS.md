@@ -39,7 +39,7 @@
 | 6 | Phase 3 — Dynamic Agent Execution Loop | done | Dedicated `runtime/agent_loop.py`, `tool_executor.py`, `session.py` with the full lifecycle. Writes/commands go through permissions; denials are structured. Safeguards: max steps, max tool calls per turn, repeated-call/doom-loop detection, read-only timeout, cancellation hook, output-size limits, parallel read-only calls. Wired into the graph (`agent_loop` → `validate_changes` when changes were applied, else `propose_solution`). 90 tests passing. |
 | 7 | Phase 4 — Permission and Approval Engine | done | Replaced `permissions.py` with `permissions/` (`rules.py`, `engine.py`, `approval.py`, `__init__.py`) while preserving legacy imports. Central `PermissionEngine` returns structured `allow`/`ask`/`deny` decisions with rule/reason; hard security checks (project boundary, secret files, protected paths, dangerous commands) run first and cannot be overridden by mode, overrides, saved rules, session approvals, or LLM-supplied risk. Configurable `PermissionRules` (secret policy, protected dirs, command risk classes, safe validation commands, per-tool overrides, JSON `PermissionRuleStore`); env vars `CODING_AGENT_SECRET_FILE_POLICY` and `CODING_AGENT_PERMISSION_RULES_PATH`. One `ApprovalManager` prompt shows tool, description, operation, target, arguments/command, risk, reason, diff/deletion preview; supports yes/no/always + typed deletion confirmations. Runtime executes every tool call through the engine and returns structured denials; graph `request_approval` validates arguments and records receipts, `apply_changes` re-evaluates permissions and refuses missing receipts or denied ops. Added `tests/test_permission_engine.py` (17 tests). 140 tests passing. |
 | 8 | Phase 5 — Project Context Engineering | done | Replaced `context.py` with `context/` (`project.py`, `instructions.py`, `retrieval.py`, `compaction.py`, `__init__.py`) preserving old imports. Project discovery detects root, languages, frameworks, package managers, config files, structure, important directories, test/build commands, and read-only Git status. Instructions support AGENTS/CLAUDE/.cursorrules/Copilot/README and are explicitly untrusted (never override security). Retrieval extracts request symbols/paths, returns small code sections + definitions/imports and follows local dependencies instead of reading every file. `@mentions` are bounded to the project and skip secret files. Compaction tracks token usage, bounds tool outputs, and summarizes older runtime turns while preserving system prompt, original request, recent turns, user constraints, inspected/changed files, pending operations, approvals, tests, and execution status. Graph stores a typed project profile, retrieved code, inspected files, context tokens, and compaction count; prompts include discovery/retrieval; final report/events log context size. Added `tests/test_context_engineering.py` (13 tests). 153 tests passing. |
-| 9 | Phase 6 — Agent Modes (Build/Plan/Explore/Review) | pending | Not implemented. Permission modes (ask/auto/readonly) exist but are not agent modes; no per-mode tool filtering. |
+| 9 | Phase 6 — Agent Modes (Build/Plan/Explore/Review) | done | Added `modes.py` with `build`, `plan`, `explore`, and `review` agent modes (separate from `ask`/`auto`/`readonly` permission modes). Each mode defines its model-facing tool surface, allowed permissions/capabilities, execution scope, and prompt guidance. Build keeps the 10-tool starter set and existing permission/approval behavior; Plan/Explore use read-only/static-check tools and deny all writes/destructive actions/execution; Review allows read-only tools plus `run_tests` and safe validation commands (`git status`/`diff`/`log`/`show`/`branch`, tests, linters, type checks). Enforced in `PermissionEngine`/`PermissionPolicy` (rule `agent_mode`, before overrides/session/saved rules), again in the runtime executor (structured `mode_restricted` denial) with offered-tool filtering in `run_agent_loop` and `AgentSession.agent_mode`, and in the graph: non-build modes skip the approval prompt, route around `request_approval`/`apply_changes`, refuse edit generation/application, preserve the mode across tasks, and report mode output. Added `CODING_AGENT_MODE`, CLI initial state, and `AgentState.agent_mode`. Added `tests/test_agent_modes.py` (25 tests). 178 tests passing. |
 | 10 | Phase 7 — File Operations & Change Safety + Git tools | partial | Path validation, backups (`.coding-agent.bak`), syntax validation, diffs exist in `tools/edit_ops.py`. Gaps vs spec: no `git_status`/`git_diff`/`git_log`/`git_restore` tools, no encoding/line-ending preservation guarantee, no session-scoped rollback (backup only). |
 | 11 | Phase 8 — Verification and Recovery lifecycle | partial | `validate_changes` node exists (syntax checks, tests, direct execution, retry limit). Gaps vs spec: no lint/format verification step, no diff inspection in verification, no structured recovery loop beyond retry-to-propose. |
 
@@ -273,3 +273,50 @@ foundations; close the listed gaps.
 - Tests: `uv run python -m unittest discover -s tests` → **153 passing**.
   `compileall` clean; changed files formatted with Black.
 - **Next step: Phase 6 — Agent Modes** (row 9; not started in this session).
+
+### 2026-12-15 — Step 8 (Phase 6) completed
+
+- Added `src/coding_agent/modes.py` defining four agent modes with distinct
+  capabilities and restrictions:
+  - `build` — full starter tool surface; writes/deletes/commands still follow
+    the permission policy and approval flow.
+  - `plan` — read-only tools plus static syntax checks; no writes, destructive
+    operations, or command execution; produces an implementation plan.
+  - `explore` — strictly read-only structure/file/search/static checks.
+  - `review` — read-only tools plus `run_tests` and `run_command` limited to
+    safe validation commands (tests, linters, type checks, read-only Git
+    commands such as `git diff`/`git status`); no automatic modifications.
+- Added `agent_mode` to `PermissionEngine` / `PermissionPolicy`. Mode
+  capabilities are checked after hard path/command security rules and before
+  overrides, session approvals, and saved rules, with denial rule
+  `agent_mode`. Hard security checks still take precedence.
+- Added defense-in-depth enforcement in `runtime/tool_executor.py` (structured
+  `mode_restricted` denial with rule `agent_mode`), tool filtering and mode
+  prompt guidance in `runtime/agent_loop.py`, and `agent_mode` tracking in
+  `AgentSession` / `AgentLoopResult`. `run_agent_loop` syncs the session and
+  policy modes.
+- Wired modes through the graph and CLI:
+  - `CODING_AGENT_MODE` config (default `build`), normalized in CLI/state.
+  - `AgentState.agent_mode` (default `build`), preserved by
+    `prepare_next_task`; initial state set from config.
+  - Non-build modes skip the modification approval prompt; `agent_loop`
+    offers mode-specific tools; `propose_solution` uses mode-specific
+    instructions; edges route non-build modes directly to `final_report`.
+  - `request_approval`, `generate_edit_operations`, and `apply_changes` refuse
+    writes in non-build modes even if called directly.
+  - `final_report` prints the active mode and non-build mode output and logs
+    the mode in events.
+- Restored the intentionally buggy `dummy-project/` sample from history and
+  made `tests/test_target_file_extraction.py` and
+  `tests/test_validation_loop.py` resolve it relative to the repository root
+  instead of a hard-coded `D:\Coding-Agent` path.
+- Added `tests/test_agent_modes.py` (25 tests) covering mode definitions,
+  model tool filtering, permission-engine denials/bypass resistance, runtime
+  write/execution denial and defense in depth, Review safe-command allowance,
+  Build behavior preservation, no-prompt routing, refusal nodes, and a full
+  graph run in Plan mode that made no changes.
+- Updated `README.md`, `docs/architecture-assessment.md`, and `.env.example`.
+- Tests: `uv run python -m unittest discover -s tests` -> **178 passing**.
+  `compileall` clean; changed files formatted with Black.
+- **Next step: Phase 7 — Improve File Operations and Change Safety + Git tools**
+  (row 10; not started in this session).

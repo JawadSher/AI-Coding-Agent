@@ -14,6 +14,7 @@ from ..config import (
     AGENT_LOOP_MAX_TOOL_CALLS,
     TOOL_OUTPUT_MAX_CHARS,
 )
+from ..modes import normalize_mode
 
 
 def call_signature(name: str, arguments: dict[str, Any]) -> str:
@@ -30,6 +31,7 @@ class AgentSession:
     """Mutable state for one dynamic agent loop run."""
 
     project_dir: str | Path
+    agent_mode: str = "build"
     max_steps: int = AGENT_LOOP_MAX_STEPS
     max_tool_calls_per_turn: int = AGENT_LOOP_MAX_TOOL_CALLS
     max_repeated_calls: int = AGENT_LOOP_MAX_REPEATED_CALLS
@@ -45,6 +47,9 @@ class AgentSession:
     context_compactions: int = 0
     context_tokens: int = 0
     cancelled: bool = False
+
+    def __post_init__(self) -> None:
+        self.agent_mode = normalize_mode(self.agent_mode)
 
     def add_message(self, message: dict[str, Any]) -> None:
         self.messages.append(message)

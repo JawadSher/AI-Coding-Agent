@@ -18,6 +18,7 @@ from typing import Any
 from ..config import AGENT_LOOP_MAX_STEPS, CONTEXT_TOKEN_BUDGET
 from ..context.compaction import compact_messages, estimate_message_tokens
 from ..events import emit_event
+from ..modes import filter_tools_for_mode, mode_system_prompt, normalize_mode
 from ..permissions import PermissionPolicy
 from ..tools.registry import ToolRegistry
 from .session import AgentSession
@@ -68,6 +69,7 @@ class AgentLoopResult:
     session_allowlist: list[str] = field(default_factory=list)
     context_compactions: int = 0
     context_tokens: int = 0
+    agent_mode: str = "build"
 
 
 def _summarize_error(exc: Exception) -> str:
@@ -136,6 +138,7 @@ def run_agent_loop(
     tool_catalog: str = "",
     project_summary: str = "",
     context_facts: dict[str, Any] | None = None,
+    agent_mode: str | None = None,
     max_steps: int = AGENT_LOOP_MAX_STEPS,
     max_context_tokens: int = CONTEXT_TOKEN_BUDGET,
     session: AgentSession | None = None,
@@ -146,15 +149,23 @@ def run_agent_loop(
     if session is None:
         session = AgentSession(project_dir=project_dir_str, max_steps=max_steps)
 
+    resolved_mode = normalize_mode(
+        agent_mode if agent_mode is not None else session.agent_mode
+    )
+    session.agent_mode = resolved_mode
+    policy.agent_mode = resolved_mode
+    tools = filter_tools_for_mode(tools, resolved_mode)
+
     def _result(**kwargs: Any) -> AgentLoopResult:
         return AgentLoopResult(
             inspected_files=list(session.inspected_files),
             context_compactions=session.context_compactions,
             context_tokens=session.context_tokens,
+            agent_mode=resolved_mode,
             **kwargs,
         )
 
-    system_prompt = _SYSTEM_PROMPT
+    system_prompt = _SYSTEM_PROMPT + "\n" + mode_system_prompt(resolved_mode)
     if tool_catalog:
         system_prompt += (
             "\nAvailable tools are grouped by category. Pick the category that "

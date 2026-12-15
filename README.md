@@ -46,6 +46,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Structured JSONL event log (`events.jsonl`) for tool calls, permission decisions, and approvals
 - One-time human approval per run
 - Centralized permission and approval engine (`permissions/`: `allow` / `ask` / `deny` decisions, `ask` / `auto` / `readonly` modes, configurable rules, secret-file and protected-path denials, saved rules, session approvals)
+- Agent modes (`build` / `plan` / `explore` / `review`) enforced in the permission engine and runtime, with mode-specific tool surfaces and read-only restrictions
 - Centralized tool registry with JSON schemas, permission categories, risk classifications, and functional tool groups for all 25 tools
 - Dynamic LLM tool-loop with schema validation, permission gating, and a curated 10-tool starter set
 - Runtime safeguards: step/call limits, repeated-call and doom-loop detection, output truncation, and parallel read-only calls
@@ -123,7 +124,7 @@ The agent maintains state across nodes for:
 - Test and validation results
 - Retry count and execution status
 - Agent tool-loop findings and step count
-- Permission mode and session allowlist
+- Permission mode, agent mode, and session allowlist
 - Project profile (languages, frameworks, package managers, commands, Git status)
 - Project instructions and `@mentioned` files
 - Retrieved relevant code, inspected files, context token estimate, and compaction count
@@ -224,6 +225,7 @@ GROQ_API_KEY=your_groq_api_key_here
 TAVILY_API_KEY=your_tavily_api_key_here
 # Optional overrides:
 # GROQ_MODEL=openai/gpt-oss-120b
+# CODING_AGENT_MODE=build
 # CODING_AGENT_PERMISSION_MODE=ask
 # CODING_AGENT_AGENT_LOOP=1
 ```
@@ -342,6 +344,19 @@ Set the mode with `CODING_AGENT_PERMISSION_MODE` in `.env`. Secret access is con
 
 Approvals support approve once (`yes`) or reject once (`no`); answering `always` grants a session-scoped approval for that tool without disabling hard security checks. Deletions keep their typed confirmation scaled to the blast radius. The graph re-evaluates permissions at apply time and requires a runtime-issued approval receipt for every `ask` operation, so an approved plan whose arguments change cannot execute unreviewed.
 
+### Agent Modes
+
+Agent modes are a separate, higher-level capability control from permission modes. Permission modes decide **how** side effects are approved; agent modes decide **what the agent may do at all**. Set the mode with `CODING_AGENT_MODE` in `.env` (default: `build`; unknown values fall back to `build`). Mode restrictions are enforced in [modes.py](/D:/HashCode/src/coding_agent/modes.py), the permission engine, the runtime tool executor, and the graph — not only in system prompts.
+
+| Agent mode | Purpose | Tool surface and restrictions |
+|---|---|---|
+| `build` (default) | Implement features and modify code | Full starter tool set; writes, deletions, and commands follow the permission policy |
+| `plan` | Analyze a task and produce an implementation plan | Read, search, dependency/structure inspection, and static syntax checks only; no file changes, destructive actions, or command execution |
+| `explore` | Understand a project or investigate code | Strictly read-only project structure, file reading, search, and static checks; no writes or execution |
+| `review` | Review changes and identify bugs/security problems | Read-only tools plus `run_tests` and `run_command` limited to safe validation commands (tests, linters, type checks, and read-only Git commands such as `git diff` / `git status`); no automatic modifications |
+
+Non-build modes filter the tool definitions offered to the model, deny disallowed tools and capabilities in `PermissionEngine` (rule `agent_mode`) and again in the runtime (structured `mode_restricted` denial), skip the modification approval prompt, route directly to the final report without planning or applying edits, and refuse edit generation/application even if called directly. Review mode still respects a `readonly` permission mode. Build mode keeps the existing approval and permission behavior unchanged.
+
 ### Tool Registry and Dynamic Agent Runtime
 
 All 25 tools are registered in [registry.py](/D:/Coding-Agent/src/coding_agent/tools/registry.py) with a unique name, description, JSON input schema, execution handler, permission category (`read` / `write` / `execute` / `destructive`), risk classification, functional category, and approval stage. The registry powers native LLM tool-calling, argument validation, permission classification, execution, and result normalization — adding a tool is a one-line registration.
@@ -364,7 +379,7 @@ The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtim
 - `tool_executor.py` — validates each tool name/arguments, enforces the project path boundary, classifies the call with the permission engine, requests approval when needed, executes authorized tools through the registry, and forwards the normalized result to the model.
 - `session.py` — per-run conversation, counters, repeated-call detection, and change tracking.
 
-The model is offered a curated 10-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `create_file`, `replace_text`, `run_tests`, `run_command`). Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation; otherwise it falls back to the classic proposal/approval flow. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
+The model is offered a curated 10-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `create_file`, `replace_text`, `run_tests`, `run_command`) in Build mode. Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode, and the runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation; otherwise it falls back to the classic proposal/approval flow (non-build modes route directly to the proposal/final report and never apply changes). Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
 
 ### Context Engineering
 

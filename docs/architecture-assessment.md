@@ -26,6 +26,7 @@ src/coding_agent/
     compaction.py           token awareness, tool-output bounds, history compaction
   events.py                 JSONL event log (events.jsonl)
   llm.py                    Groq wrapper: chat / structured_chat / chat_with_tools
+  modes.py                  Agent modes (build/plan/explore/review): tool surfaces, capability restrictions, prompts
   permissions/
     __init__.py             backward-compatible public exports + PermissionPolicy
     rules.py                configurable rules, path/command classifiers, saved-rule store
@@ -100,7 +101,7 @@ error analysis, dependency info (untyped `dict` — also used to stash
 `input_category`, `structure`, `config_files`, `target_file`), research,
 rolling `task_summary`, `pending_tasks`, proposal/approval/operations,
 modified/deleted tracking, test/validation, retry counters, execution status,
-agent-loop findings/steps, permission mode + session allowlist, project
+agent-loop findings/steps, permission mode + agent mode + session allowlist, project
 instructions, mentioned files.
 
 State flow notes:
@@ -236,7 +237,7 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 | W8 | Permission denials in the approval flow are terminal prints, not structured results the LLM can react to; no secret-file/protected-path denial rules | `request_approval`, `permissions.py` | Phase 4 |
 | W9 | `run_command` uses `shell=True` with a denylist only; no allowlist of safe commands, no per-mode command gating in the loop (loop is read-only today, but Phase 3 writes will need it) | `terminal.py`, `permissions.py` | Phase 3/4 |
 | W10 | Context: no language/framework/package-manager detection, no Git status, no conversation-history management or compaction; instructions are truncated blindly | `context.py`, `inspect_project` | Phase 5 |
-| W11 | No agent modes: permission modes exist, but Build/Plan/Explore/Review tool filtering does not | `permissions.py` (modes ≠ agent modes) | Phase 6 |
+| W11 | No agent modes: permission modes exist, but Build/Plan/Explore/Review tool filtering does not | `permissions.py` (modes ≠ agent modes) | Phase 6 (done) |
 | W12 | Verification lacks lint/format step and diff inspection; recovery is retry-to-propose only | `validate_changes` | Phase 8 |
 | W13 | `route_after_analyze` returns `inspect_project` on both branches (dead conditional); `retry_or_finish` node is defined but not wired into the graph | `edges.py`, `builder.py` | Phase 3 cleanup |
 | W14 | Encoding/line-endings not preserved on writes; rollback is manual `.bak` rename only | `edit_ops._write_validated` | Phase 7 |
@@ -254,6 +255,19 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
 > tests, and execution status. See `UPGRADE_PROGRESS.md` row 8 and
 > `tests/test_context_engineering.py`.
 
+> **Phase 6 update:** `modes.py` defines the `build`, `plan`, `explore`, and
+> `review` agent modes, their curated model tool surfaces, permission-relevant
+> capabilities, and prompt guidance. Agent modes are separate from permission
+> modes (`ask` / `auto` / `readonly`): the permission engine rejects disallowed
+> capabilities with rule `agent_mode` before overrides/session allowlists, and
+> the runtime independently enforces the mode and filters offered tools as
+> defense in depth. Plan/Explore are read-only and cannot execute commands;
+> Review can inspect Git diffs and run permitted validation checks but cannot
+> modify files; Build keeps the existing permission-gated workflow. Non-build
+> modes skip the modification approval prompt, route around edit generation and
+> application, preserve the mode across tasks, and print the mode output in the
+> final report. See `UPGRADE_PROGRESS.md` row 9 and `tests/test_agent_modes.py`.
+
 ## 11. Recommended implementation order (per upgrades.md)
 
 1. **Phase 1** — registry hardening: categories + curated starter set (W5),
@@ -267,7 +281,7 @@ no Git tools (`git_status`/`git_diff`/`git_log`/`git_restore`).
    fuller approval display (W8, W9).
 5. **Phase 5** — project detection (languages/frameworks/package managers/Git),
    conversation management + compaction (W7, W10).
-6. **Phase 6** — agent modes with runtime-enforced tool filtering (W11).
+6. **Phase 6** (done) — agent modes with runtime-enforced tool filtering (W11).
 7. **Phase 7** — Git tools, encoding preservation, session rollback (W14).
 8. **Phase 8** — verification lifecycle: diff inspection, lint/format,
    structured recovery (W12).

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import uuid
 
-from .config import PERMISSION_MODE
+from .config import AGENT_MODE, PERMISSION_MODE
 from .graph.builder import graph
+from .modes import normalize_mode
 from .response_log import reset_response_log
 
 
@@ -38,6 +39,7 @@ def create_initial_state() -> dict[str, object]:
         "agent_findings": "",
         "agent_steps": 0,
         "permission_mode": PERMISSION_MODE,
+        "agent_mode": normalize_mode(AGENT_MODE),
         "session_allowlist": [],
         "project_instructions": "",
         "mentioned_files": [],

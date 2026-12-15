@@ -11,6 +11,7 @@ from typing import Any
 
 from ..config import TOOL_TIMEOUT_SECONDS
 from ..events import emit_event
+from ..modes import mode_allows_tool, normalize_mode
 from ..permissions import (
     ALLOW,
     ASK,
@@ -109,6 +110,7 @@ def _permission_error_type(rule: str) -> str:
         "rule_override": "permission_denied",
         "session_approval": "permission_denied",
         "user_rejected": "user_rejected",
+        "agent_mode": "mode_restricted",
     }.get(rule, "permission_denied")
 
 
@@ -325,6 +327,71 @@ def execute_tool_call(
             invalid_arguments=errors,
             error_type="invalid_arguments",
         )
+
+    # Agent-mode enforcement happens in the runtime as well as in the
+    # permission engine so a read-only mode cannot be bypassed by permission
+    # overrides, session allowlists, or a policy created with a different mode.
+    command = str(effective_arguments.get("command", "") or "")
+    command_is_safe = bool(command) and policy.rules.safe_validation(command)
+    policy_mode = normalize_mode(getattr(policy, "agent_mode", "build"))
+    session_mode = normalize_mode(session.agent_mode)
+    mode_name = policy_mode
+    mode_allowed, mode_reason = mode_allows_tool(
+        policy_mode,
+        call.name,
+        permission=spec.permission,
+        arguments=effective_arguments,
+        command_is_safe=command_is_safe,
+    )
+    if mode_allowed and session_mode != policy_mode:
+        allowed_by_session, session_reason = mode_allows_tool(
+            session_mode,
+            call.name,
+            permission=spec.permission,
+            arguments=effective_arguments,
+            command_is_safe=command_is_safe,
+        )
+        if not allowed_by_session:
+            mode_allowed, mode_reason, mode_name = (
+                False,
+                session_reason,
+                session_mode,
+            )
+    if not mode_allowed:
+        decision = PermissionDecision(
+            decision=DENY,
+            reason=mode_reason,
+            rule="agent_mode",
+            tool=call.name,
+            risk=spec.risk,
+            target=str(
+                effective_arguments.get("path")
+                or effective_arguments.get("working_directory")
+                or effective_arguments.get("command")
+                or project_dir
+            ),
+        )
+        session.denials.append(f"{call.name}: denied by agent mode '{mode_name}'")
+        emit_event(
+            "permission_decision",
+            tool=call.name,
+            risk=spec.risk,
+            decision=DENY,
+            rule="agent_mode",
+            reason=mode_reason,
+            mode=policy.mode,
+            agent_mode=mode_name,
+            step=session.step,
+        )
+        emit_event(
+            "tool_result",
+            tool=call.name,
+            success=False,
+            denied=True,
+            rule="agent_mode",
+            step=session.step,
+        )
+        return _permission_denial(call, decision)
 
     permission = policy.evaluate(
         spec.name,

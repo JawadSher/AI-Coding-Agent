@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from ..config import PERMISSION_MODE
+from ..modes import mode_allows_tool, normalize_mode
 from .approval import (
     ONCE,
     REJECTED,
@@ -107,6 +108,7 @@ class PermissionEngine:
         mode: str = "ask",
         session_allowlist: set[str] | None = None,
         saved_rules: PermissionRuleStore | Mapping[str, str] | None = None,
+        agent_mode: str = "build",
     ) -> None:
         self.rules = replace(rules) if rules is not None else PermissionRules()
         if isinstance(saved_rules, PermissionRuleStore):
@@ -116,6 +118,7 @@ class PermissionEngine:
         else:
             self.rule_store = PermissionRuleStore()
         self.mode = mode
+        self.agent_mode = agent_mode
         self.session_allowlist = set(session_allowlist or set())
 
     # -- public API ---------------------------------------------------------
@@ -155,6 +158,19 @@ class PermissionEngine:
         command_decision = self._check_command(arguments, project_dir, result)
         if command_decision is not None:
             return command_decision
+
+        # 1b. Agent-mode capabilities. Read-only modes cannot be bypassed by
+        # permission overrides, session allowlists, or saved rules.
+        command = str(arguments.get("command", "") or "")
+        mode_allowed, mode_reason = mode_allows_tool(
+            self.agent_mode,
+            tool_name,
+            permission=permission,
+            arguments=arguments,
+            command_is_safe=bool(command) and self.rules.safe_validation(command),
+        )
+        if not mode_allowed:
+            return result(DENY, "agent_mode", mode_reason)
 
         # Secret-file policy "ask" is deferred until after mode/override
         # handling below.
@@ -285,6 +301,14 @@ class PermissionEngine:
     @property
     def mode_is_readonly(self) -> bool:
         return self.mode == "readonly"
+
+    @property
+    def agent_mode(self) -> str:
+        return getattr(self, "_agent_mode", "build")
+
+    @agent_mode.setter
+    def agent_mode(self, value: str) -> None:
+        self._agent_mode = normalize_mode(value)
 
     @property
     def session_allowlist(self) -> set[str]:
@@ -549,6 +573,7 @@ class PermissionPolicy:
     """
 
     mode: str = PERMISSION_MODE
+    agent_mode: str = "build"
     session_allowlist: set[str] = field(default_factory=set)
     input_fn: Callable[[str], str] | None = None
     rules: PermissionRules | None = None
@@ -564,6 +589,7 @@ class PermissionPolicy:
     def __post_init__(self) -> None:
         if self.mode not in MODES:
             self.mode = "ask"
+        self.agent_mode = normalize_mode(self.agent_mode)
         self.session_allowlist = set(self.session_allowlist or set())
 
         rules = replace(self.rules) if self.rules is not None else PermissionRules()
@@ -602,6 +628,7 @@ class PermissionPolicy:
         self.rule_store = store
         self.engine = PermissionEngine(rules, saved_rules=store)
         self.engine.mode = self.mode
+        self.engine.agent_mode = self.agent_mode
         self.engine.session_allowlist = self.session_allowlist
         self.approvals = ApprovalManager()
 
@@ -620,6 +647,7 @@ class PermissionPolicy:
         risk: str | None = None,
     ) -> PermissionDecision:
         self.engine.mode = self.mode
+        self.engine.agent_mode = self.agent_mode
         self.engine.session_allowlist = self.session_allowlist
         return self.engine.evaluate(
             PermissionRequest(

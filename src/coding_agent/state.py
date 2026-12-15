@@ -109,6 +109,10 @@ class AgentState(BaseModel):
 
     # Permissions / context
     permission_mode: str = Field(default="ask", description="ask | auto | readonly")
+    agent_mode: str = Field(
+        default="build",
+        description="build | plan | explore | review (capability restrictions)",
+    )
     session_allowlist: list[str] = Field(
         default_factory=list,
         description="Tool names the user allowed for the rest of the session",

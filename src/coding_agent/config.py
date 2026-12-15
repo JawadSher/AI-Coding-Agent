@@ -32,6 +32,11 @@ EVENTS_LOG_PATH: Path = PROJECT_ROOT / "events.jsonl"
 # except destructive/denied) | readonly (deny all side effects).
 PERMISSION_MODE: str = os.getenv("CODING_AGENT_PERMISSION_MODE", "ask").strip().lower()
 
+# Agent operating mode: build | plan | explore | review. Modes control which
+# tools are available and which operations are permitted at all; write access
+# in build mode still follows PERMISSION_MODE and the permission rules.
+AGENT_MODE: str = os.getenv("CODING_AGENT_MODE", "build").strip().lower()
+
 # Secret-file policy: deny (default) | ask | allow. This is a separate policy
 # from the permission mode so secret access must be authorized explicitly.
 PERMISSION_SECRET_POLICY: str = (
