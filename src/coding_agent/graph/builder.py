@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, StateGraph
 
 from ..state import AgentState
+from ..tools.change_tracker import ChangeJournal, FileChange
 from . import edges, nodes
+
+# The session change journal lives on AgentState so rollback can undo exact
+# changes. Register its types with the checkpoint serializer explicitly so
+# deserialization is allowlisted (and does not warn / break under strict mode).
+_CHECKPOINT_SERDE = JsonPlusSerializer(
+    allowed_msgpack_modules=(ChangeJournal, FileChange)
+)
 
 
 def build_graph() -> StateGraph:
@@ -106,7 +115,7 @@ def build_graph() -> StateGraph:
     workflow.add_edge("prepare_next_task", "inspect_project")
     workflow.add_edge("final_report", END)
 
-    return workflow.compile(checkpointer=MemorySaver())
+    return workflow.compile(checkpointer=MemorySaver(serde=_CHECKPOINT_SERDE))
 
 
 graph = build_graph()

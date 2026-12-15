@@ -604,3 +604,22 @@ foundations; close the listed gaps.
   `uv run python -m compileall
   -q src main.py tests` completed cleanly.
 - **Phase 13 is complete.**
+
+### 2026-12-15 - Environment and checkpoint serialization fix
+
+- `python .\main.py` failed with `ModuleNotFoundError: No module named 'rich'`.
+  Root cause: the system Python was used instead of the project environment;
+  `rich`/`prompt_toolkit` are declared dependencies and are installed in
+  `.venv`. `uv sync` confirmed the environment is current. Updated the README
+  "Run with Python" instructions to use `uv run python main.py` (or an
+  activated `.venv`) instead of a bare `python main.py`.
+- An end-to-end CLI run surfaced a LangGraph checkpoint warning:
+  `ChangeJournal` was deserialized without being registered. Registered
+  `ChangeJournal` and `FileChange` with the graph's `JsonPlusSerializer`
+  allowlist in `graph/builder.py` and added a checkpoint serde round-trip test
+  in `tests/test_file_safety.py`.
+- End-to-end error-path run (no API key, no paid call) worked as designed:
+  the agent loop failed safely, routed to the final report, and the CLI
+  returned to the next prompt and exited cleanly on EOF.
+- Tests: `uv run python -m unittest discover -s tests` -> **257 passing**
+  (2 skipped: file symlink creation unavailable). `compileall` clean.

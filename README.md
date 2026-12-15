@@ -279,9 +279,16 @@ input and output.
 
 ### Run with Python
 
+Run through the project environment so all declared dependencies are available:
+
 ```bash
-python main.py
+uv run python main.py
 ```
+
+If you prefer calling `python` directly, activate the environment first
+(`.venv\Scripts\activate` on Windows, `source .venv/bin/activate` on macOS/Linux)
+or use `.venv\Scripts\python main.py`. Running `main.py` with an unrelated
+system Python fails with `ModuleNotFoundError` for dependencies such as `rich`.
 
 ### Run through the installed CLI
 

@@ -359,6 +359,20 @@ class ChangeJournalTests(unittest.TestCase):
             self.assertEqual(result.modified_files, [])
             self.assertEqual(result.change_summary, [])
 
+    def test_change_journal_round_trips_through_checkpoint_serde(self) -> None:
+        from coding_agent.graph.builder import graph
+
+        journal = ChangeJournal()
+        journal.record_modify(Path("app.py"), b"old\n", b"new\n")
+        serde = graph.checkpointer.serde
+
+        type_name, payload = serde.dumps_typed(journal)
+        restored = serde.loads_typed((type_name, payload))
+
+        self.assertIsInstance(restored, ChangeJournal)
+        self.assertEqual(restored.changes[0].original_bytes, b"old\n")
+        self.assertEqual(restored.changes[0].written_bytes, b"new\n")
+
     def test_prepare_next_task_keeps_session_journal(self) -> None:
         journal = ChangeJournal()
         state = AgentState(
