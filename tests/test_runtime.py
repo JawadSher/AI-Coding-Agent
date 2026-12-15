@@ -512,6 +512,72 @@ class AgentLoopRuntimeTests(unittest.TestCase):
             ]
             self.assertIn("VALUE = 7", tool_messages[0]["content"])
 
+    def test_loop_executes_sequential_tool_calls_across_turns(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            Path(temp_dir, "a.py").write_text("A = 1\n", encoding="utf-8")
+            Path(temp_dir, "b.py").write_text("B = 2\n", encoding="utf-8")
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": "a.py"}),
+                            }
+                        ],
+                    },
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-2",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": "b.py"}),
+                            }
+                        ],
+                    },
+                    {"content": "Both files read sequentially.", "tool_calls": []},
+                ],
+                temp_dir,
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.steps, 3)
+            self.assertEqual(result.tool_calls, 2)
+            tool_messages = [
+                message for message in llm.requests[2] if message["role"] == "tool"
+            ]
+            self.assertEqual(len(tool_messages), 2)
+            self.assertIn("A = 1", tool_messages[0]["content"])
+            self.assertIn("B = 2", tool_messages[1]["content"])
+
+    def test_loop_continues_after_tool_execution_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result, llm = _run_loop(
+                [
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call-1",
+                                "name": "read_file",
+                                "arguments": json.dumps({"path": "missing.py"}),
+                            }
+                        ],
+                    },
+                    {"content": "The file was missing; I adapted.", "tool_calls": []},
+                ],
+                temp_dir,
+            )
+            self.assertTrue(result.completed)
+            self.assertEqual(result.findings, "The file was missing; I adapted.")
+            tool_messages = [
+                message for message in llm.requests[1] if message["role"] == "tool"
+            ]
+            self.assertIn("does not exist", tool_messages[0]["content"])
+            self.assertIn('"success": false', tool_messages[0]["content"])
+
     def test_loop_handles_multiple_tool_calls_in_one_turn(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             Path(temp_dir, "a.py").write_text("A = 1\n", encoding="utf-8")

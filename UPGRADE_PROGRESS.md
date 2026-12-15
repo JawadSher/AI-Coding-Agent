@@ -44,6 +44,7 @@
 | 11 | Phase 8 — Verification and Recovery lifecycle | done | Added `verification.py` implementing the lifecycle: inspect modified files, diff from the session change journal, syntax checks, relevant tests (or direct execution when no suite exists), explicitly configured lint/format checks, and error aggregation. State stores structured evidence (`verification_steps`, `verification_diff`, `tests_executed`, `tests_status`, `lint_status`, `lint_results`); tests/lint are only reported passed when actually executed successfully. Failed verification feeds errors/steps/diff into the correction prompt, increments a bounded retry counter, and routes new modifications through approval. Final report covers changed/created/modified/deleted files, verification, tests executed and passed/failed, lint, decisions, remaining issues, and rejected/skipped operations. Added `tests/test_verification.py` (17 tests). 226 tests passing. |
 | 12 | Phase 9 - Add Observability and Debugging | done | Session-scoped structured events with `session_id`, recursive secret redaction (secret-named fields, API-key patterns, known config keys), value truncation, and `CODING_AGENT_DEBUG`-gated `debug.*` events. Lifecycle covered: `user_request`, `project_context_loaded`, `llm_request`/`llm_response`/`llm_error`, `tool_selected`, `arguments_validated`, `permission_decision`, `approval_result`, `tool_execution`, `tool_result`, `verification_result`, `retry`/`retry_exhausted`, `final_report`/`final_completion`. Debug mode logs observable decision inputs (tool surface, selected tool, argument keys, content-free previews, permission inputs/outcome) instead of claimed model reasoning. Added `tests/test_observability.py` (8 tests). 234 tests passing. |
 | 13 | Phase 10 - Preserve and Improve LangGraph Integration | done | Evaluated and retained LangGraph as the high-level workflow orchestrator. Documented explicit ownership: `graph/` owns state transitions/routing, `runtime/agent_loop.py` owns the LLM-tool loop, `runtime/tool_executor.py` owns tool-call validation/permission/approval/execution, and `tools/` owns tool implementations via `ToolRegistry.execute`. Removed duplicated/dead transition code (always-identical `route_after_analyze` branch replaced by a direct edge; unused `retry_or_finish` deleted). Added `tests/test_architecture.py` (8 tests) enforcing that the runtime imports neither the graph nor LangGraph, LangGraph is confined to `graph/builder.py`, the graph has one runtime entry point, and `chat_with_tools`/`execute_tool_calls` have single production call sites. 242 tests passing. |
+| 14 | Phase 11 - Testing Requirements | done | Audited the 242-test suite against every required area (tool registry, LLM client, agent runtime, permission engine, file operations) and filled the identified gaps: explicit tool retrieval/unknown lookup, LLM multiple-tool-call normalization, LLM provider-error propagation, sequential tool calls across turns, and runtime recovery after tool execution failure. All tests use mocked LLM responses and temporary project directories; none depend on paid API calls. 247 tests passing. |
 
 ## Baseline (state before this tracker was created)
 
@@ -512,3 +513,33 @@ foundations; close the listed gaps.
   `compileall` clean; changed files formatted with Black.
 - **Next step: Phase 11 - Testing Requirements** (not started in this
   session).
+
+### 2026-12-15 — Step 13 (Phase 11) completed
+
+- Audited the existing 242-test suite against every Phase 11 minimum and
+  confirmed coverage for the tool registry (registration, duplicate
+  rejection, definition validation, unknown tools, invalid arguments,
+  execution errors, truncation), the permission engine (allowed,
+  approval-required, denied, invalid/outside paths, external directories,
+  approval rejection, secret/protected denials, hard-denial bypass
+  resistance), file operations (modification, backups, syntax validation,
+  diffs, rollback, traversal, symlink/junction boundaries), and the agent
+  runtime (normal completion, one tool call, multiple calls in one turn,
+  parallel reads, max steps, repeated calls, cancellation, provider errors).
+- Added tests for the remaining gaps:
+  - `test_registry.py`: `REGISTRY.get` returns a registered spec and `None`
+    for unknown tools (`test_get_returns_a_registered_spec_and_none_for_unknown_tools`).
+  - `test_llm_tools.py`: multiple tool calls are normalized in order with
+    independent validation (`test_multiple_tool_calls_are_all_normalized_in_order`)
+    and provider errors propagate after a single failed client call
+    (`test_provider_error_is_raised_after_the_client`).
+  - `test_runtime.py`: sequential tool calls across turns
+    (`test_loop_executes_sequential_tool_calls_across_turns`) and the loop
+    continuing after a tool execution failure
+    (`test_loop_continues_after_tool_execution_failure`).
+- All tests use mocked LLM responses and temporary project directories; none
+  make paid API calls.
+- Tests: `uv run python -m unittest discover -s tests` -> **247 passing**
+  (2 skipped: file symlink creation unavailable without privileges).
+  `compileall` clean; changed test files formatted with Black.
+- **Next step: Phase 12 - Documentation** (not started in this session).

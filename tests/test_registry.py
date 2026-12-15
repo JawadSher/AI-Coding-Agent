@@ -177,6 +177,13 @@ class RegistryTests(unittest.TestCase):
         self.assertIn("  - read_file: Read the complete contents of a file.", catalog)
         self.assertIn("  - run_tests:", catalog)
 
+    def test_get_returns_a_registered_spec_and_none_for_unknown_tools(self) -> None:
+        spec = REGISTRY.get("read_file")
+        self.assertIsNotNone(spec)
+        self.assertEqual(spec.name, "read_file")
+        self.assertIn(spec, REGISTRY.all())
+        self.assertIsNone(REGISTRY.get("no_such_tool"))
+
     def test_register_rejects_duplicate_tool_names(self) -> None:
         registry = ToolRegistry()
         spec = REGISTRY.get("read_file")

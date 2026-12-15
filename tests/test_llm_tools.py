@@ -51,6 +51,16 @@ class _FakeCompletions:
         return self.response
 
 
+class _FailingCompletions:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls = 0
+
+    def create(self, **kwargs):
+        self.calls += 1
+        raise self.error
+
+
 class _FakeGroq:
     def __init__(self, response: SimpleNamespace) -> None:
         self.completions = _FakeCompletions(response)
@@ -124,6 +134,40 @@ class LLMToolCallingTests(unittest.TestCase):
         self.assertEqual(call["validation_errors"], [])
         self.assertTrue(call["valid"])
         self.assertIsNone(call["error_type"])
+
+    def test_multiple_tool_calls_are_all_normalized_in_order(self) -> None:
+        client, _ = _client(
+            _response(
+                tool_calls=[
+                    _tool_call("call-1", "read_file", '{"path": "a.py"}'),
+                    _tool_call("call-2", "read_file", '{"path": 42}'),
+                ],
+                finish_reason="tool_calls",
+            )
+        )
+        tools = REGISTRY.openai_tools(names=["read_file"])
+
+        result = client.chat_with_tools([], tools, registry=REGISTRY)
+
+        self.assertTrue(result["has_tool_calls"])
+        self.assertEqual(
+            [call["id"] for call in result["tool_calls"]], ["call-1", "call-2"]
+        )
+        first, second = result["tool_calls"]
+        self.assertTrue(first["valid"])
+        self.assertEqual(first["arguments"], {"path": "a.py"})
+        self.assertFalse(second["valid"])
+        self.assertEqual(second["error_type"], "invalid_arguments")
+
+    def test_provider_error_is_raised_after_the_client(self) -> None:
+        client = LLMClient(api_key="test-key", model="default-model")
+        completions = _FailingCompletions(RuntimeError("provider exploded"))
+        client._client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+        with self.assertRaises(RuntimeError):
+            client.chat_with_tools([{"role": "user", "content": "hi"}], [])
+
+        self.assertEqual(completions.calls, 1)
 
     def test_malformed_json_arguments_are_reported_not_raised(self) -> None:
         client, _ = _client(
