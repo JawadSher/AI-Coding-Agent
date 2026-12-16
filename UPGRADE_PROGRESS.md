@@ -799,3 +799,32 @@ foundations; close the listed gaps.
 - The README header image now points at `assets/hashcode-logo-transparent.svg`.
 - Tests: `uv run python -m unittest discover -s tests` -> **331 tests, 329
   passing, 2 skipped**.
+
+### 2026-12-16 - Streaming feedback, thinking drawer, and highlighted approvals
+
+- Added `ui/activity.py`: a threaded, in-place spinner for slow LLM and tool
+  calls (terminal only), plus `ThinkingDrawer`, which collects streamed model
+  reasoning, derives a per-call title from the reasoning itself, and prints a
+  single collapsed line (`▸ Thinking · <title> · <n>s · /thinking to expand`).
+  `/thinking [on|off]` expands or collapses the last drawer.
+- `llm.py` now supports reasoning/content callbacks while streaming
+  (`chat(..., on_reasoning=, on_content=)` and `stream_chat(...)`), reads
+  `delta.reasoning` / `delta.reasoning_content`, and writes reasoning to
+  `response.md` under a separate `### Model reasoning` section
+  (`response_log.append_reasoning`).
+- `_chat_with_events` streams through the drawer when the client supports it
+  (scripted test LLMs keep the plain path); the agent tool loop runs behind the
+  spinner. The main request and permission prompts now show a `┃` input row,
+  with orange rails for approvals and red rails for deletions, and concise
+  `yes / always / no` wording.
+- Added `ui/markdown.py`: style-only Markdown rendering (headings, bullets,
+  numbered lists, blockquotes, inline code, bold/italic, fenced code) used for
+  assistant replies and solution proposals. The visible text is unchanged.
+- `prompts.py`: `/thinking` in the command list and completion, orange mode
+  badge, permission/danger prompt styles.
+- README documents the thinking drawer, streaming feedback, colored output,
+  highlighted approvals, and notes that the terminal font is terminal-owned.
+- Tests added for the thinking drawer/toggle, Markdown styling, approval
+  prompt frame, and streamed reasoning/content forwarding.
+  `uv run python -m unittest discover -s tests` -> **335 tests, 333 passing,
+  2 skipped**; Black clean. All changes remain uncommitted.

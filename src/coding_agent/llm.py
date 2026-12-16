@@ -9,6 +9,7 @@ from groq import Groq
 
 from .config import GROQ_API_KEY, GROQ_MODEL, LLM_MAX_RETRIES, LLM_RETRY_BASE_DELAY
 from .response_log import (
+    append_reasoning,
     append_response,
     append_stream_chunk,
     finish_streamed_response,
@@ -145,8 +146,15 @@ class LLMClient:
         max_tokens: int = 2048,
         log_section: str = "LLM Response",
         stream: bool = False,
+        on_reasoning: Any = None,
+        on_content: Any = None,
     ) -> str:
-        """Send a chat completion request and return the assistant's reply text."""
+        """Send a chat completion request and return the assistant's reply text.
+
+        When streaming, ``on_reasoning`` and ``on_content`` receive each
+        reasoning/content delta as it arrives. Reasoning is also appended to
+        the response log separately from the visible answer.
+        """
         if not stream:
             response = self._create_with_retry(
                 model=self.model,
@@ -160,6 +168,7 @@ class LLMClient:
 
         start_streamed_response(log_section, messages)
         chunks: list[str] = []
+        reasoning_chunks: list[str] = []
         try:
             stream_response = self._create_with_retry(
                 model=self.model,
@@ -172,14 +181,46 @@ class LLMClient:
                 if not event.choices:
                     continue
                 delta = event.choices[0].delta
+                reasoning = getattr(delta, "reasoning", None) or getattr(
+                    delta, "reasoning_content", None
+                )
+                if reasoning:
+                    reasoning_chunks.append(reasoning)
+                    if callable(on_reasoning):
+                        on_reasoning(reasoning)
                 chunk = getattr(delta, "content", None)
                 if not chunk:
                     continue
                 chunks.append(chunk)
                 append_stream_chunk(chunk)
+                if callable(on_content):
+                    on_content(chunk)
         finally:
             finish_streamed_response()
+            if reasoning_chunks:
+                append_reasoning(log_section, "".join(reasoning_chunks))
         return "".join(chunks)
+
+    def stream_chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        on_reasoning: Any = None,
+        on_content: Any = None,
+        log_section: str = "LLM Response",
+        temperature: float = 0.2,
+        max_tokens: int = 2048,
+    ) -> str:
+        """Stream a chat completion, forwarding deltas to optional callbacks."""
+        return self.chat(
+            messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            log_section=log_section,
+            stream=True,
+            on_reasoning=on_reasoning,
+            on_content=on_content,
+        )
 
     def structured_chat(
         self,

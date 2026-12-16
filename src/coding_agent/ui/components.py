@@ -12,6 +12,7 @@ from rich.text import Text
 
 from .console import console
 from .logo import render_wordmark, supports_logo
+from .markdown import style_markdown
 from .theme_manager import theme_manager
 
 _UNICODE_SYMBOLS = {
@@ -34,6 +35,16 @@ _ASCII_SYMBOLS = {
 }
 
 
+def glyph(unicode_text: str, ascii_text: str) -> str:
+    """Return ``unicode_text`` when the output encoding can represent it."""
+    encoding = getattr(console.file, "encoding", None) or "utf-8"
+    try:
+        unicode_text.encode(encoding)
+    except UnicodeEncodeError, LookupError:
+        return ascii_text
+    return unicode_text
+
+
 def symbol(name: str) -> str:
     """Return a glyph the active output encoding can actually represent.
 
@@ -41,13 +52,7 @@ def symbol(name: str) -> str:
     block characters raise ``UnicodeEncodeError``. The ASCII fallbacks keep the
     same visual structure on those terminals.
     """
-    glyph = _UNICODE_SYMBOLS[name]
-    encoding = getattr(console.file, "encoding", None) or "utf-8"
-    try:
-        glyph.encode(encoding)
-    except UnicodeEncodeError, LookupError:
-        return _ASCII_SYMBOLS[name]
-    return glyph
+    return glyph(_UNICODE_SYMBOLS[name], _ASCII_SYMBOLS[name])
 
 
 def render_header(project: str, mode: str) -> None:
@@ -318,7 +323,7 @@ def render_response(message: str, *, heading: str = "") -> None:
     if heading:
         console.print(_marker(heading, style="muted"))
     if message.strip():
-        console.print(Text(message.strip(), style="assistant"))
+        console.print(style_markdown(message.strip()))
 
 
 def _summary_excerpt(value: str, limit: int = 180) -> str:

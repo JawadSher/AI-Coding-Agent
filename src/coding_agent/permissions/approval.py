@@ -72,16 +72,21 @@ class ApprovalManager:
     ) -> ApprovalOutcome:
         """Show the approval details and return an explicit outcome."""
         self._render(request)
+        deleting = request.stage in _DELETE_STAGES or (
+            request.preview is not None and request.preview.get("is_project_root")
+        )
         if input_fn is None:
             from ..ui.prompts import prompt_input
 
-            ask = prompt_input
+            kind = "danger" if deleting else "approval"
+
+            def ask(text: str) -> str:
+                return prompt_input(text, kind=kind)
+
         else:
             ask = input_fn
 
-        if request.stage in _DELETE_STAGES or (
-            request.preview is not None and request.preview.get("is_project_root")
-        ):
+        if deleting:
             approved = self._confirm_deletion(request, ask)
             return ApprovalOutcome(
                 approved=approved,
@@ -91,8 +96,8 @@ class ApprovalManager:
 
         try:
             answer = ask(
-                f"\nApprove this {request.stage.replace('_', ' ')} stage? "
-                "(yes/no — type 'always' to allow this tool for the session): "
+                f"\nAllow this {request.stage.replace('_', ' ')} stage? "
+                "yes / always / no: "
             )
         except EOFError:
             return ApprovalOutcome(False, REJECTED, "Input closed before approval.")
@@ -130,7 +135,7 @@ class ApprovalManager:
                 return answer == "DELETE"
         except EOFError:
             return False
-        return _yes_no(ask, "\nApprove this delete file stage? (yes/no): ")
+        return _yes_no(ask, "\nDelete this file?  yes / no: ")
 
 
 def _yes_no(ask: Callable[[str], str], prompt: str) -> bool:

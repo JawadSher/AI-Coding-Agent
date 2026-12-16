@@ -67,6 +67,24 @@ class _FakeGroq:
         self.chat = SimpleNamespace(completions=self.completions)
 
 
+class _StreamCompletions:
+    def __init__(self, events: list[SimpleNamespace]) -> None:
+        self.events = events
+        self.kwargs: dict | None = None
+
+    def create(self, **kwargs):
+        self.kwargs = kwargs
+        return iter(self.events)
+
+
+def _stream_delta(reasoning: str | None = None, content: str | None = None):
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(delta=SimpleNamespace(reasoning=reasoning, content=content))
+        ]
+    )
+
+
 def _client(response: SimpleNamespace) -> tuple[LLMClient, _FakeGroq]:
     client = LLMClient(api_key="test-key", model="default-model")
     fake = _FakeGroq(response)
@@ -304,6 +322,38 @@ class LLMToolCallingTests(unittest.TestCase):
         client.chat_with_tools([], tools)
 
         self.assertEqual(fake.completions.kwargs["model"], "default-model")
+
+
+class LLMStreamingTests(unittest.TestCase):
+    def test_stream_chat_forwards_reasoning_and_content(self) -> None:
+        events = [
+            _stream_delta(reasoning="Check the parser. "),
+            _stream_delta(content="Hel"),
+            _stream_delta(content="lo"),
+        ]
+        client = LLMClient(api_key="test-key", model="m")
+        client._client = SimpleNamespace(
+            chat=SimpleNamespace(completions=_StreamCompletions(events))
+        )
+        reasoning: list[str] = []
+        content: list[str] = []
+        with (
+            patch("coding_agent.llm.start_streamed_response"),
+            patch("coding_agent.llm.append_stream_chunk"),
+            patch("coding_agent.llm.finish_streamed_response"),
+            patch("coding_agent.llm.append_reasoning") as log_reasoning,
+        ):
+            result = client.stream_chat(
+                [{"role": "user", "content": "hi"}],
+                on_reasoning=reasoning.append,
+                on_content=content.append,
+                log_section="Test",
+            )
+
+        self.assertEqual(result, "Hello")
+        self.assertEqual(reasoning, ["Check the parser. "])
+        self.assertEqual(content, ["Hel", "lo"])
+        log_reasoning.assert_called_once_with("Test", "Check the parser. ")
 
 
 if __name__ == "__main__":

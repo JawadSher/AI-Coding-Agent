@@ -433,20 +433,30 @@ The interactive terminal opens with a compact three-row block wordmark and an
 opencode-inspired composer: a `┃` rail showing the active agent and model, a
 placeholder on the empty line, slash-command completion, and a hint row with
 the keyboard shortcuts. Press Enter to send and Ctrl+Enter to add a line.
-Output uses the same visual language: `▣` completion markers, inline `┃`
-permission dialogs, `✗`/`✓` stage markers, and compact task summaries; provider
-errors are shown once with their actionable reason. The default theme is
-`opencode` (warm dark palette). Use `/help` to see commands, `/theme` to list
-themes, and `/theme monochrome` (or `tokyo-night`, `catppuccin-mocha`,
-`dracula`, `nord`) to switch and save a preference. On legacy or non-UTF-8
-terminals the markers fall back to ASCII. `/mode` displays the current mode;
-`/mode build`, `/mode plan`, `/mode explore`, or `/mode review` changes the
-session mode. `/status`, `/clear`, and `/exit` are also available. Commands
-are handled locally and are not sent to the model. Preferences use
+While the model is working, a live spinner shows what it is doing; streamed
+model reasoning is collected into a titled `Thinking` drawer that stays
+collapsed by default. Type `/thinking` (or `/thinking on`) to expand the last
+drawer, and `/thinking off` to collapse it again. Output uses the same visual
+language: `▣` completion markers, inline `┃` permission dialogs with a
+highlighted input row, colored Markdown headings, bullets, inline code and
+emphasis, `✗`/`✓` stage markers, and compact task summaries; provider errors
+are shown once with their actionable reason. The default theme is `opencode`
+(warm dark palette). Use `/help` to see commands, `/theme` to list themes, and
+`/theme monochrome` (or `tokyo-night`, `catppuccin-mocha`, `dracula`, `nord`)
+to switch and save a preference. On legacy or non-UTF-8 terminals the markers
+fall back to ASCII. `/mode` displays the current mode; `/mode build`,
+`/mode plan`, `/mode explore`, or `/mode review` changes the session mode.
+`/status`, `/clear`, and `/exit` are also available. Commands are handled
+locally and are not sent to the model. Preferences use
 `%APPDATA%/hashcode/config.json` on Windows and
 `$XDG_CONFIG_HOME/hashcode/config.json` (or `~/.config/hashcode/config.json`)
 on Linux and macOS. `NO_COLOR` disables color, and piped/non-TTY sessions use
 plain input and output.
+
+The terminal font is chosen by your terminal, not by HashCode. The interface
+uses Unicode box drawing, half blocks, and a braille spinner, so a monospace
+font with broad Unicode coverage (for example Cascadia Code, JetBrains Mono, or
+MesloLGS NF) gives the intended look.
 
 ### Run with Python
 

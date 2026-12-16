@@ -31,7 +31,15 @@ _mode = "build"
 _mode_overridden = False
 _EMPTY_LABELS = {"", "›"}
 
-COMMANDS = ("/help", "/theme", "/mode", "/status", "/clear", "/exit")
+COMMANDS = (
+    "/help",
+    "/theme",
+    "/mode",
+    "/thinking",
+    "/status",
+    "/clear",
+    "/exit",
+)
 
 
 class _SlashCommandCompleter(Completer):  # type: ignore[misc]
@@ -61,9 +69,12 @@ def _prompt_style():
             "prompt.mode": "bold #eeeeee",
             "prompt.meta": "#808080",
             "prompt.border": "#484848",
+            "prompt.permission": "#f5a742",
+            "prompt.danger": "#ef6c6c",
+            "prompt.input": "bold #eeeeee",
             "placeholder": "#606060",
             "bottom-toolbar": "bg:#101010 #808080",
-            "toolbar.mode": "bg:#303030 #ffffff bold",
+            "toolbar.mode": "bg:#f5a742 #101010 bold",
             "toolbar.model": "#b0b0b0",
             "toolbar.hint": "#606060",
             "completion-menu.completion": "bg:#202020 #b0b0b0",
@@ -72,9 +83,18 @@ def _prompt_style():
     )
 
 
-def _prompt_message(message: str):
+def _prompt_message(message: str, kind: str = "input"):
     """Build the composer text: a framed meta line or a framed question."""
     label = message.strip()
+    if kind in {"approval", "danger"}:
+        rail = "prompt.danger" if kind == "danger" else "prompt.permission"
+        return [
+            (f"class:{rail}", "┃"),
+            ("class:prompt", f" {label}"),
+            ("", "\n"),
+            (f"class:{rail}", "┃"),
+            ("class:prompt.input", " › "),
+        ]
     if label and label not in _EMPTY_LABELS:
         return [("class:prompt.border", "┃"), ("class:prompt", f" {label} ")]
     return [
@@ -133,7 +153,7 @@ def _plain_input(message: str) -> str:
         return ""
 
 
-def prompt_input(message: str, *, input_fn=None) -> str:
+def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
     if input_fn is not None:
         return input_fn(message)
     if not getattr(sys.stdin, "isatty", lambda: False)() or PromptSession is None:
@@ -164,7 +184,7 @@ def prompt_input(message: str, *, input_fn=None) -> str:
         options["completer"] = _SlashCommandCompleter()
         options["complete_while_typing"] = True
     try:
-        return _session.prompt(_prompt_message(message), **options)
+        return _session.prompt(_prompt_message(message, kind), **options)
     except KeyboardInterrupt:
         console.print(Text("\nInput cancelled.", style="warning"))
         return ""
@@ -191,6 +211,7 @@ def command_help() -> str:
         "/help      show this command list\n"
         "/theme     list themes, or switch with /theme <name>\n"
         "/mode      show mode, or switch build | plan | explore | review\n"
+        "/thinking  toggle the model thinking drawer (on | off)\n"
         "/status    show the current session state\n"
         "/clear     clear the terminal\n"
         "/exit      leave HashCode"

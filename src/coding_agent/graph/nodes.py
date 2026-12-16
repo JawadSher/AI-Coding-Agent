@@ -45,7 +45,9 @@ from ..tools.change_tracker import ChangeJournal
 from ..tools.path_utils import resolve_project_path
 from ..tools.registry import REGISTRY, validate_tool_arguments
 from ..tools.text_io import normalize_newlines, read_text_file
+from ..ui.activity import ThinkingDrawer, activity, reset_thinking, toggle_thinking
 from ..ui.console import console
+from ..ui.markdown import style_markdown
 from ..ui.prompts import command_help, parse_command, prompt_input, set_mode
 from ..ui.theme import THEMES
 from ..ui.theme_manager import theme_manager
@@ -102,11 +104,33 @@ def _chat_with_events(
         messages=len(messages),
         prompt_chars=prompt_chars,
     )
+    drawer = ThinkingDrawer(
+        title_hint=log_section.replace("LLM ", "").strip() or node.replace("_", " ")
+    )
+    stream_chat = getattr(llm, "stream_chat", None)
     try:
-        response = llm.chat(messages, log_section=log_section)
+        with activity("Thinking", drawer.title_hint) as live:
+
+            def on_reasoning(chunk: str) -> None:
+                drawer.add(chunk)
+                live.update(detail=drawer.title())
+
+            def on_content(_chunk: str) -> None:
+                live.update(label="Writing", detail=log_section)
+
+            if callable(stream_chat):
+                response = stream_chat(
+                    messages,
+                    log_section=log_section,
+                    on_reasoning=on_reasoning,
+                    on_content=on_content,
+                )
+            else:
+                response = llm.chat(messages, log_section=log_section)
     except Exception as exc:
         emit_event("llm_error", node=node, error=summarize_llm_error(exc))
         raise
+    drawer.render()
     emit_event("llm_response", node=node, response_chars=len(response or ""))
     return response
 
@@ -255,6 +279,8 @@ def user_input(state: AgentState) -> AgentState:
                     state.agent_mode = mode
                     set_mode(mode)
                     console.print(f"Agent mode set to {mode}.")
+        elif command.name == "thinking":
+            toggle_thinking(command.argument)
         elif command.name == "status":
             console.print(
                 f"Ready · mode: {state.agent_mode} · theme: {theme_manager.name}"
@@ -276,6 +302,7 @@ def user_input(state: AgentState) -> AgentState:
     # erases the previous task's log when the next input is just "q".
     reset_response_log()
     reset_events()
+    reset_thinking()
     state.user_request = request
     state.request_intent = classify_request_intent(request)
     tasks = split_task_request(request)
@@ -334,7 +361,8 @@ def user_input(state: AgentState) -> AgentState:
             try:
                 answer = (
                     prompt_input(
-                        "\nApprove targeted code modifications for this run? (yes/no): "
+                        "\nAllow targeted code modifications for this run?  yes / no: ",
+                        kind="approval",
                     )
                     .strip()
                     .lower()
@@ -780,23 +808,24 @@ def agent_loop(state: AgentState) -> AgentState:
         "test_results": state.test_results,
         "execution_status": state.execution_status,
     }
-    result = run_agent_loop(
-        llm=llm,
-        tools=tools,
-        registry=REGISTRY,
-        policy=policy,
-        project_dir=project_dir,
-        user_request=state.user_request,
-        task_summary=state.task_summary,
-        root_cause=state.root_cause,
-        project_instructions=state.project_instructions,
-        target_file=state.current_file or state.dependency_info.get("target_file"),
-        tool_catalog=tool_catalog,
-        project_summary=str(state.dependency_info.get("project_summary") or ""),
-        context_facts=context_facts,
-        agent_mode=mode.name,
-        max_steps=AGENT_LOOP_MAX_STEPS,
-    )
+    with activity("Investigating", "agent loop"):
+        result = run_agent_loop(
+            llm=llm,
+            tools=tools,
+            registry=REGISTRY,
+            policy=policy,
+            project_dir=project_dir,
+            user_request=state.user_request,
+            task_summary=state.task_summary,
+            root_cause=state.root_cause,
+            project_instructions=state.project_instructions,
+            target_file=state.current_file or state.dependency_info.get("target_file"),
+            tool_catalog=tool_catalog,
+            project_summary=str(state.dependency_info.get("project_summary") or ""),
+            context_facts=context_facts,
+            agent_mode=mode.name,
+            max_steps=AGENT_LOOP_MAX_STEPS,
+        )
 
     state.agent_steps = result.steps
     state.context_compactions += result.context_compactions
@@ -1023,7 +1052,7 @@ def request_approval(state: AgentState) -> AgentState:
 
     if state.proposed_changes:
         console.print(f"\n{symbol('mark')} Solution", style="primary")
-        console.print(state.proposed_changes)
+        console.print(style_markdown(state.proposed_changes))
 
     if not operations:
         if state.operation_status == "already_applied":

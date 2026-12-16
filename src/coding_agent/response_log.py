@@ -17,7 +17,9 @@ def reset_response_log(title: str = "AI Coding Agent LLM Responses") -> None:
     )
 
 
-def append_response(section: str, messages: list[dict[str, str]], response: str) -> None:
+def append_response(
+    section: str, messages: list[dict[str, str]], response: str
+) -> None:
     """Append an LLM exchange to the response Markdown file."""
     timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -69,3 +71,13 @@ def finish_streamed_response() -> None:
     """Finish a streamed response section."""
     with RESPONSE_LOG_PATH.open("a", encoding="utf-8") as log:
         log.write("\n\n---\n\n")
+
+
+def append_reasoning(section: str, reasoning: str) -> None:
+    """Append model reasoning separately from the visible response."""
+    if not reasoning.strip():
+        return
+    with RESPONSE_LOG_PATH.open("a", encoding="utf-8") as log:
+        log.write(f"### Model reasoning ({section})\n\n")
+        log.write(reasoning.strip())
+        log.write("\n\n")

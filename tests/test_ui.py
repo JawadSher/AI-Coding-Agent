@@ -18,12 +18,14 @@ from prompt_toolkit.output import DummyOutput
 
 from coding_agent.permissions.approval import ApprovalManager, ApprovalRequest
 from coding_agent.state import AgentState
+from coding_agent.ui.activity import ThinkingDrawer, reset_thinking, toggle_thinking
 from coding_agent.ui.components import (
     render_error,
     render_header,
     render_verification,
 )
 from coding_agent.ui.console import make_console
+from coding_agent.ui.markdown import style_markdown
 from coding_agent.ui.prompts import parse_command, prompt_input
 from coding_agent.ui.theme import THEMES
 from coding_agent.ui.theme_manager import ThemeManager, config_path
@@ -162,10 +164,11 @@ class PromptTests(unittest.TestCase):
         completions = [
             completion.text
             for completion in prompts._SlashCommandCompleter().get_completions(
-                Document("/th"), None
+                Document("/cl"), None
             )
         ]
-        self.assertEqual(completions, ["/theme"])
+        self.assertEqual(completions, ["/clear"])
+        self.assertIn("/thinking", prompts.COMMANDS)
 
     def test_prompt_toolkit_submits_multiline_text_after_control_enter(self):
         from coding_agent.ui import prompts
@@ -205,6 +208,53 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(result.execution_status, "exited")
         self.assertEqual(result.user_request, "")
         self.assertEqual(result.agent_mode, "review")
+
+
+class ActivityTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        from coding_agent.ui import activity
+
+        activity._expanded = False
+        reset_thinking()
+
+    def test_thinking_drawer_is_collapsed_until_expanded(self) -> None:
+        drawer = ThinkingDrawer("Fallback title")
+        drawer.add("Inspect the parser first\n")
+        drawer.add("Then patch the failing branch.")
+        self.assertEqual(drawer.title(), "Inspect the parser first")
+
+        collapsed = io.StringIO()
+        with redirect_stdout(collapsed):
+            drawer.render()
+        rendered = collapsed.getvalue()
+        self.assertIn("Thinking", rendered)
+        self.assertIn("Inspect the parser first", rendered)
+        self.assertNotIn("Then patch the failing branch.", rendered)
+
+        expanded = io.StringIO()
+        with redirect_stdout(expanded):
+            toggle_thinking("on")
+        self.assertIn("Then patch the failing branch.", expanded.getvalue())
+
+    def test_markdown_styling_preserves_the_original_text(self) -> None:
+        source = "# Title\n\n- item with `code` and **bold**\n\n```\nraw code\n```"
+        styled = style_markdown(source)
+        self.assertEqual(styled.plain, source)
+        styles = {span.style for span in styled.spans}
+        self.assertIn("warning", styles)
+        self.assertIn("success", styles)
+        self.assertIn("primary", styles)
+
+    def test_approval_composer_highlights_the_input_row(self) -> None:
+        from coding_agent.ui import prompts
+
+        fragments = prompts._prompt_message(
+            "Allow this edit file stage?  yes / always / no", "approval"
+        )
+        text = "".join(chunk for _style, chunk in fragments)
+        self.assertIn("Allow this edit file stage?", text)
+        self.assertIn("›", text)
+        self.assertIn("class:prompt.permission", [style for style, _ in fragments])
 
 
 class RenderTests(unittest.TestCase):
