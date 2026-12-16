@@ -20,20 +20,21 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 
 ## Overview
 
-**HashCode** is an interactive, tool-using coding assistant built with LangGraph. It accepts a project directory, source file, traceback, or natural-language bug request, then follows a controlled investigation workflow:
+**HashCode** is an interactive, tool-using coding assistant built with LangGraph. It distinguishes casual conversation from project work before spending tokens on analysis: greetings, small talk, acknowledgements, capability questions, and general questions with no project reference are answered directly in one lightweight LLM request — no project discovery, approval prompt, or tool loop. Project directories, source files, tracebacks, and natural-language coding requests then follow a controlled investigation workflow:
 
-1. Classifies the developer's request.
-2. Inspects only the relevant project files and configuration.
-3. Traces reported errors and searches for root causes.
-4. Reads the complete target file, including other defects in the same file.
-5. Optionally performs focused Tavily web research.
-6. Runs the dynamic tool-calling runtime: the LLM proposes tool calls, the runtime validates arguments, applies permissions/approvals, executes authorized tools, and feeds results back until the model finishes or a safeguard stops the loop. If no changes were made it falls back to the classic proposal flow.
-7. Streams a proposed solution to the terminal and `response.md`.
-8. Requests one run-level modification approval.
-9. Applies structured, targeted edits with syntax validation and backups.
-10. Runs relevant syntax checks, tests, or direct Python execution.
-11. Retries only when validation fails and stops at the configured limit.
-12. Produces a concise final report.
+1. Routes the request locally (`conversation` vs `project`) without an LLM call or project scan.
+2. Classifies project input (directory, file, error, or bug request).
+3. Inspects only the relevant project files and configuration.
+4. Traces reported errors and searches for root causes.
+5. Reads the complete target file, including other defects in the same file.
+6. Optionally performs focused Tavily web research.
+7. Runs the dynamic tool-calling runtime: the LLM proposes tool calls, the runtime validates arguments, applies permissions/approvals, executes authorized tools, and feeds results back until the model finishes or a safeguard stops the loop. A completed answer with no file changes is reported directly; a stopped or proposal-based flow falls back to the classic proposal path.
+8. Streams a proposed solution to the terminal and `response.md`.
+9. Requests one run-level modification approval (Build mode project requests only).
+10. Applies structured, targeted edits with syntax validation and backups.
+11. Runs relevant syntax checks, tests, or direct Python execution.
+12. Retries only when validation fails and stops at the configured limit.
+13. Produces a concise final report.
 
 > The agent must never modify files or execute destructive commands without developer approval.
 
@@ -42,6 +43,8 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 ## Highlights
 
 - LangGraph-based stateful workflow with checkpointing
+- Intent-aware routing: casual conversation (`hi`, `how are you?`, `thanks`, capability questions, general questions with no project reference) is answered directly without project discovery, approval prompts, or tool calls
+- Direct answer completion: when the dynamic loop answers without changing files in Build mode, the answer is reported without extra proposal/approval LLM calls
 - Streaming Groq responses in the terminal
 - Complete prompt and response log in `response.md`
 - Structured JSONL event log (`events.jsonl`) for tool calls, permission decisions, and approvals
@@ -98,7 +101,10 @@ Full architecture documentation with diagrams and extension guides lives in [doc
 
 ```mermaid
 flowchart TD
-    A[User Input] --> B[Analyze Request]
+    A[User Input] --> IR{Local Intent Router}
+    IR -->|Conversation| DR[Direct Response]
+    DR --> R[Final Report]
+    IR -->|Project request| B[Analyze Request]
     B --> C[Inspect Project]
     C --> D[Investigate Error]
     D --> E{Research Needed?}
@@ -106,14 +112,15 @@ flowchart TD
     E -->|No| G[Agent Tool-Loop]
     F --> G
     G -->|Changes applied| L[Validate Changes]
-    G -->|No changes| H[Propose Solution]
-    H --> I[Run-Level Approval]
-    I -->|Approved| J[Apply Targeted Changes]
-    I -->|Rejected| K[Final Report]
+    G -->|Completed answer, no changes| R
+    G -->|Stopped or proposal needed| H[Propose Solution]
+    H --> RA[Run-Level Approval]
+    RA -->|Approved| J[Apply Targeted Changes]
+    RA -->|Rejected| R
     J --> L[Validate Changes]
-    L -->|Passed| K
+    L -->|Passed| R
     L -->|Failed and retries remain| H
-    L -->|Retry limit reached| K
+    L -->|Retry limit reached| R
 ```
 
 ### LangGraph State
@@ -121,6 +128,7 @@ flowchart TD
 The agent maintains state across nodes for:
 
 - User request and project directory
+- Request intent (`conversation` / `project`) and direct-response text
 - Current file and error message
 - Root cause and relevant source
 - Dependency and configuration information
@@ -317,11 +325,41 @@ You can also press `Ctrl+D` (or close the input stream) to exit immediately. The
 
 In an interactive terminal, press `Enter` to submit a request. Press `Ctrl+J` to insert a newline in the request. Some terminals can map `Shift+Enter` to `Ctrl+J`; terminals that send the same key code for `Enter` and `Shift+Enter` need a terminal keybinding to distinguish them.
 
+### Conversation vs project requests
+
+Each non-command message is routed locally (no LLM call, no tokens) before any model request or project scan:
+
+| Message | Route | What runs |
+|---|---|---|
+| `Hi, how are you?`, `hello`, `thanks`, `who are you?`, `what can you do?`, `what is 2+2` | **Conversation** | One lightweight LLM reply. No project discovery, file reads, code retrieval, Git inspection, run-level approval prompt, tool loop, verification, or file changes. |
+| `analyze my project`, `fix app.py`, `review src/auth.py`, `run the tests`, a traceback, an `@file` mention, or any message with a path/coding verb | **Project** | Request analysis → project inspection → dynamic tool loop → verification/proposal/approval as needed → final report. |
+
+Rules:
+
+- Project cues always win. A greeting attached to real work (`hi, fix app.py`) or a request that asks to check/analyze code (`hi, check my project`) follows the project workflow.
+- Questions that refer to the current context (`what does this do?`, `why does it fail?`) or ask about the user's code stay on the project route.
+- When in doubt the router chooses project work, so a real task is never downgraded to small talk.
+- In Build mode, a project tool loop that completes with a final answer and no file changes is reported directly instead of triggering extra proposal and operation-generation LLM calls.
+- Conversational replies are recorded in `response.md`, emit `request_intent`, `direct_response`, and `final_report` events, and return to the prompt for the next request.
+
+The classifier lives in [intent.py](src/coding_agent/intent.py); routing is applied in `graph/nodes.py` (`user_input`, `direct_response`, `final_report`) and `graph/edges.py` (`route_after_user_input`, `route_after_agent_loop`).
+
 ---
 
 ## Example Inputs
 
+Casual conversation (answered directly, no project scan):
+
 ```text
+Hi, how are you?
+thanks!
+what can you do?
+```
+
+Project work (runs project analysis and the tool loop):
+
+```text
+analyze my project
 D:\Projects\my-app
 D:\Projects\my-app\src\auth.py
 Traceback (most recent call last): ...
@@ -346,7 +384,7 @@ The agent supports:
 
 ## Human-in-the-Loop Workflow
 
-At the start of a coding request, the agent asks for one run-level approval:
+At the start of a coding project request in Build mode, the agent asks for one run-level approval. Conversational messages and read-only modes skip this prompt:
 
 ```text
 Approve targeted code modifications for this run? (yes/no):
@@ -436,7 +474,7 @@ The dynamic runtime lives in [runtime/](/D:/Coding-Agent/src/coding_agent/runtim
 - `tool_executor.py` — validates each tool name/arguments, enforces the project path boundary, classifies the call with the permission engine, requests approval when needed, executes authorized tools through the registry, and forwards the normalized result to the model.
 - `session.py` — per-run conversation, counters, repeated-call detection, and change tracking.
 
-The model is offered a curated 13-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `create_file`, `replace_text`, `run_tests`, `run_command`) in Build mode. Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode, and the runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation; otherwise it falls back to the classic proposal/approval flow (non-build modes route directly to the proposal/final report and never apply changes). Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
+The model is offered a curated 13-tool starter set (`list_directory`, `get_project_structure`, `read_file`, `search_project`, `find_function_or_class`, `get_file_diff`, `git_status`, `git_diff`, `git_log`, `create_file`, `replace_text`, `run_tests`, `run_command`) in Build mode. Plan, Explore, and Review modes replace this surface with the read-only or safe-validation tools allowed by that mode, and the runtime re-checks every call against the active agent mode. Writes and commands follow the permission policy; rejected calls are returned to the model as structured denials so it can adapt. If the loop applies changes, the graph routes to validation. If it completes with a final answer and no file changes in Build mode, the graph shows that answer directly instead of spending extra LLM calls on the proposal/approval stages. If the loop stops at a safeguard (step limit, doom loop, malformed output) or the mode is non-build, the classic proposal/approval flow remains the fallback. Safeguards include step/call limits, repeated-call and doom-loop detection, read-only timeouts, output-size limits, and parallel execution only for independent read-only calls. Disable the loop with `CODING_AGENT_AGENT_LOOP=0`.
 
 ### File Safety, Encoding, and Rollback
 
@@ -486,6 +524,8 @@ The lifecycle is covered end to end:
 | Lifecycle stage | Event type(s) |
 |---|---|
 | User request received | `user_request` |
+| Request routed by intent | `request_intent` |
+| Direct conversational reply | `direct_response`, `direct_response_error` |
 | Project context loaded | `project_context_loaded` |
 | LLM request / response | `llm_request`, `llm_response`, `llm_error` |
 | Tool selected | `tool_selected` (plus the legacy `tool_call`) |

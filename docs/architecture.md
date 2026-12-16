@@ -62,6 +62,7 @@ Source layout:
 | Package | Responsibility |
 |---|---|
 | `coding_agent/cli.py` | Terminal loop, thread/session ID, initial state |
+| `coding_agent/intent.py` | Local (zero-token) conversation vs project request classifier |
 | `coding_agent/graph/` | LangGraph workflow, nodes, conditional edges |
 | `coding_agent/runtime/` | Dynamic agent session, loop, tool executor |
 | `coding_agent/tools/` | Tool implementations, registry, file safety, Git |
@@ -81,8 +82,9 @@ a stable `thread_id`. The graph nodes are:
 
 | Node | Purpose |
 |---|---|
-| `user_input` | Read the request, split numbered sub-tasks, run-level approval |
-| `analyze_request` | Classify the input (directory, file, error, request) without an LLM call |
+| `user_input` | Read the request, split numbered sub-tasks, classify intent (`conversation` / `project`), run-level approval for project work |
+| `direct_response` | Answer casual conversation with one lightweight LLM request; no project inspection, tools, approval, or file changes |
+| `analyze_request` | Classify project input (directory, file, error, request) without an LLM call |
 | `inspect_project` | Discover the project, load target file/instructions/mentions, retrieve relevant code |
 | `investigate_error` | Analyze a traceback and identify the root cause |
 | `research_problem` | Optional web research |
@@ -92,11 +94,24 @@ a stable `thread_id`. The graph nodes are:
 | `apply_changes` | Execute approved operations through the registry |
 | `validate_changes` | Verification lifecycle (see §9) |
 | `prepare_next_task` | Move to the next sub-task, keeping the session journal |
-| `final_report` | Evidence-based summary and completion event |
+| `final_report` | Evidence-based summary and completion event (conversation only renders the direct reply) |
+
+Conversation vs project routing is decided locally by `intent.py` before any
+LLM call. Greetings, small talk, acknowledgements, capability/identity
+questions, and general questions without project references route to
+`direct_response`; anything with a path, mention, file name, error, coding
+verb, or project term routes to `analyze_request` → `inspect_project`. Project
+cues always win, so a greeting attached to real work never skips project
+analysis. In Build mode, a completed tool-loop answer without file changes
+routes straight to `final_report` and is rendered without extra proposal or
+operation-generation LLM calls.
 
 ```mermaid
 flowchart TD
-    A[user_input] --> B[analyze_request]
+    A[user_input] --> IR{local intent router}
+    IR -->|conversation| DR[direct_response]
+    DR --> F[final_report]
+    IR -->|project| B[analyze_request]
     B --> C[inspect_project]
     C -->|error input| D[investigate_error]
     C -->|request| G[agent_loop]
@@ -104,9 +119,10 @@ flowchart TD
     D -->|no root cause| P[propose_solution]
     E --> G
     G -->|changes applied| V[validate_changes]
-    G -->|no changes| P
+    G -->|completed answer, no changes| F
+    G -->|stopped / needs proposal| P
     P -->|build mode| RA[request_approval]
-    P -->|non-build mode| F[final_report]
+    P -->|non-build mode| F
     RA -->|approved| AP[apply_changes]
     RA -->|rejected| F
     AP --> V

@@ -52,6 +52,8 @@ def create_initial_state() -> dict[str, object]:
         "retry_count": 0,
         "max_retries": 5,
         "execution_status": "running",
+        "request_intent": "project",
+        "direct_response": "",
         "agent_findings": "",
         "agent_steps": 0,
         "permission_mode": PERMISSION_MODE,

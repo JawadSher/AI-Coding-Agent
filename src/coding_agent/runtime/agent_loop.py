@@ -38,6 +38,8 @@ The runtime validates every call and enforces permissions; the user may approve
 or reject side-effecting operations.
 
 Rules:
+- If the user's message is purely conversational and needs no project
+  inspection or edits, answer directly without calling tools.
 - Read the relevant files before editing them.
 - In a Git repository, inspect existing user changes with git_status/git_diff
   before modifying files, and preserve unrelated user work.

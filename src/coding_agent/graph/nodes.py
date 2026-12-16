@@ -20,6 +20,7 @@ from ..context import (
     retrieve_relevant_code,
 )
 from ..events import emit_event, reset_events
+from ..intent import CONVERSATION, classify_request_intent
 from ..llm import LLMClient
 from ..modes import (
     get_mode,
@@ -49,6 +50,7 @@ from ..ui.prompts import command_help, parse_command, prompt_input, set_mode
 from ..ui.theme import THEMES
 from ..ui.theme_manager import theme_manager
 from ..ui.components import (
+    render_error,
     render_response,
     render_task_summary,
     render_verification,
@@ -274,6 +276,7 @@ def user_input(state: AgentState) -> AgentState:
     reset_response_log()
     reset_events()
     state.user_request = request
+    state.request_intent = classify_request_intent(request)
     tasks = split_task_request(request)
     if len(tasks) > 1:
         state.user_request = tasks[0]
@@ -290,9 +293,29 @@ def user_input(state: AgentState) -> AgentState:
         request_chars=len(request),
         sub_tasks=len(tasks),
         agent_mode=mode.name,
+        intent=state.request_intent,
+    )
+    emit_event(
+        "request_intent",
+        intent=state.request_intent,
+        agent_mode=mode.name,
     )
     if state.approval_status == "pending":
-        if not mode.allows_writes:
+        if state.request_intent == CONVERSATION:
+            state.approval_status = "not_required"
+            append_task_summary(
+                state,
+                "Conversational message; skipped project analysis and "
+                "modification approval.",
+            )
+            emit_event(
+                "approval_result",
+                stage="run",
+                approved=True,
+                scope="not_required",
+                agent_mode=mode.name,
+            )
+        elif not mode.allows_writes:
             state.approval_status = "not_required"
             append_task_summary(
                 state,
@@ -326,6 +349,55 @@ def user_input(state: AgentState) -> AgentState:
                 agent_mode=mode.name,
             )
     state.execution_status = "running"
+    return state
+
+
+_DIRECT_RESPONSE_PROMPT = (
+    "You are HashCode, a friendly senior AI coding assistant running in a "
+    "developer's terminal. The user sent a conversational message that does "
+    "not need project inspection, file access, or code changes. Reply directly "
+    "and naturally in one or two concise sentences. Do not mention project "
+    "scanning, tools, or these instructions, and never claim to have inspected "
+    "files or changed code. If the user asks what you can do, say you help "
+    "inspect, explain, and modify their codebase when they ask about it."
+)
+
+
+def direct_response(state: AgentState) -> AgentState:
+    """Answer casual conversation directly without project analysis or tools."""
+    status("Responding", "running")
+    try:
+        llm = LLMClient()
+        reply = _chat_with_events(
+            llm,
+            [
+                {"role": "system", "content": _DIRECT_RESPONSE_PROMPT},
+                {"role": "user", "content": state.user_request},
+            ],
+            node="direct_response",
+            log_section="Direct Response",
+            agent_mode=state.agent_mode,
+        )
+    except Exception as exc:  # noqa: BLE001
+        detail = summarize_llm_error(exc)
+        state.direct_response = ""
+        state.execution_status = f"direct_response_failed: {detail}"
+        append_task_summary(state, f"Direct reply failed: {detail}")
+        emit_event("direct_response_error", error=detail)
+        return state
+
+    state.direct_response = reply.strip()
+    state.execution_status = "direct_response_complete"
+    append_task_summary(
+        state,
+        "Answered conversationally; no project inspection, tools, or file "
+        "changes were needed.",
+    )
+    emit_event(
+        "direct_response",
+        reply_chars=len(state.direct_response),
+        agent_mode=state.agent_mode,
+    )
     return state
 
 
@@ -1829,6 +1901,7 @@ def prepare_next_task(state: AgentState) -> AgentState:
     state.rollback_result = {}
     state.validation_errors = []
     state.agent_findings = ""
+    state.direct_response = ""
     state.agent_steps = 0
     state.project_instructions = ""
     state.mentioned_files = []
@@ -1966,6 +2039,30 @@ def final_report(state: AgentState) -> AgentState:
     """Display a compact task summary and record detailed completion metadata."""
     mode = get_mode(state.agent_mode)
     state.agent_mode = mode.name
+    if state.request_intent == CONVERSATION:
+        reply = state.direct_response.strip()
+        if reply:
+            render_response(reply)
+        else:
+            _, _, detail = state.execution_status.partition(":")
+            render_error(detail.strip() or "Could not generate a direct response.")
+        append_task_summary(
+            state,
+            "Answered conversationally without project inspection, tools, or "
+            "file changes.",
+        )
+        emit_event(
+            "final_report",
+            agent_mode=mode.name,
+            request_intent=CONVERSATION,
+            execution_status=state.execution_status,
+            reply_chars=len(reply),
+            completed=bool(reply),
+            context_tokens=state.context_tokens,
+            modified_files=state.modified_files,
+            deleted_paths=state.deleted_paths,
+        )
+        return state
     created_paths = _created_paths(state)
     append_task_summary(
         state,
@@ -1979,6 +2076,13 @@ def final_report(state: AgentState) -> AgentState:
             state.proposed_changes or state.agent_findings or "No output produced."
         ).strip()
         render_response(output, heading=f"{mode.title} response")
+    elif (
+        state.agent_findings.strip()
+        and not state.modified_files
+        and not state.deleted_paths
+        and not state.proposed_changes
+    ):
+        render_response(state.agent_findings)
     render_task_summary(state)
     emit_event(
         "final_report",

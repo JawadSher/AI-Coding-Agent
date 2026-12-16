@@ -24,6 +24,7 @@ def build_graph() -> StateGraph:
 
     # Nodes
     workflow.add_node("user_input", nodes.user_input)
+    workflow.add_node("direct_response", nodes.direct_response)
     workflow.add_node("analyze_request", nodes.analyze_request)
     workflow.add_node("inspect_project", nodes.inspect_project)
     workflow.add_node("investigate_error", nodes.investigate_error)
@@ -39,17 +40,19 @@ def build_graph() -> StateGraph:
     # Entry point
     workflow.set_entry_point("user_input")
 
-    # Conditional edge after user_input — handle exit
+    # Conditional edge after user_input — handle exit and conversational fast-path
     workflow.add_conditional_edges(
         "user_input",
         edges.route_after_user_input,
         {
             "analyze_request": "analyze_request",
+            "direct_response": "direct_response",
             "final_report": "final_report",
         },
     )
+    workflow.add_edge("direct_response", "final_report")
 
-    # Every input category is inspected before routing onward.
+    # Every project input category is inspected before routing onward.
     workflow.add_edge("analyze_request", "inspect_project")
     workflow.add_conditional_edges(
         "investigate_error",

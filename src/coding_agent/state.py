@@ -144,6 +144,17 @@ class AgentState(BaseModel):
         default="running", description="running | completed | failed | blocked"
     )
 
+    # Intent routing: casual conversation is answered directly, while project
+    # requests run project discovery, tool use, and verification.
+    request_intent: str = Field(
+        default="project",
+        description="conversation | project — whether project analysis is needed",
+    )
+    direct_response: str = Field(
+        default="",
+        description="Direct reply for conversational messages that need no project work",
+    )
+
     # Agent tool-loop (LLM-driven read-only exploration)
     agent_findings: str = Field(
         default="",

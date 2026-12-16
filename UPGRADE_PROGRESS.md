@@ -672,3 +672,33 @@ foundations; close the listed gaps.
   and white polygon paths as truecolor upper/lower terminal pixels while
   preserving the SVG aspect ratio. No rasterization dependency was added.
 - Focused UI logo/header tests: **2 passed**; `compileall` clean.
+
+### 2026-12-16 - Intent-aware routing and direct conversation replies
+
+- Added a local, zero-token request intent classifier (`intent.py`):
+  greetings, small talk, thanks/acknowledgements, identity/capability
+  questions, and general questions with no project reference route to
+  `conversation`; any path, `@mention`, file name, error, coding verb, or
+  project term routes to `project`. Project cues always win, so
+  `hi, fix app.py` or `hi, check my project` never skips project analysis.
+- Added `direct_response` graph node: conversational messages get one
+  lightweight LLM reply with no project discovery, code retrieval, Git
+  inspection, run-level approval prompt, tool loop, verification, or file
+  changes. `user_input` skips the run approval prompt for conversation and
+  records `request_intent` / `approval_result` events.
+- Added `AgentState.request_intent` and `AgentState.direct_response` (plus
+  `create_initial_state` entries and `prepare_next_task` reset).
+- Build-mode dynamic loop: when the tool loop completes with a final answer
+  and no file changes, `route_after_agent_loop` now routes to `final_report`
+  and renders `agent_findings` directly instead of spending extra proposal
+  and operation-generation LLM calls.
+- Updated README (overview, highlights, architecture diagram, state list,
+  Conversation vs project requests guide, examples, permissions, runtime
+  fallback description, events) and `docs/architecture.md` (layout, node
+  table, lifecycle diagram).
+- Added `tests/test_conversation_routing.py` covering classification,
+  routing, approval skip, direct-response success/failure, conversation
+  final report, build-mode findings report, and a full-graph greeting run
+  that asserts project discovery, code retrieval, and the tool loop never run.
+- Tests: `uv run python -m unittest discover -s tests` -> **275 tests,
+  273 passing, 2 skipped** (symlink creation unavailable). `compileall` clean.
