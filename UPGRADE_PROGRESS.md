@@ -47,6 +47,7 @@
 | 14 | Phase 11 - Testing Requirements | done | Audited the 242-test suite against every required area (tool registry, LLM client, agent runtime, permission engine, file operations) and filled the identified gaps: explicit tool retrieval/unknown lookup, LLM multiple-tool-call normalization, LLM provider-error propagation, sequential tool calls across turns, and runtime recovery after tool execution failure. All tests use mocked LLM responses and temporary project directories; none depend on paid API calls. 247 tests passing. |
 | 15 | Phase 12 - Documentation | done | Added `docs/architecture.md` covering overall architecture, the graph execution lifecycle, tool registry, native LLM tool calling, permission system, approval workflow, project context, agent modes, verification/recovery, and how to add a tool or permission rule and run tests, with Mermaid diagrams throughout. Updated the README with a documentation link, quick extension recipes, per-module test command, and the docs directory in the project tree; updated the architecture assessment. Documentation only - 247 tests remain passing. |
 | 16 | Phase 13 - Terminal UI/UX Modernization | done | Added a centralized `ui/` presentation package with semantic themes (monochrome default plus Tokyo Night, Catppuccin Mocha, Dracula, Nord), persistent config, Rich console/report/approval/diff formatting, and prompt_toolkit multiline history input with a non-TTY fallback. Added local `/help`, `/theme`, `/mode`, `/status`, `/clear`, and `/exit` commands; routed graph status output through Rich and retained the permission engine and typed deletion confirmations. Added focused UI tests and documented terminal commands/preferences. Full test suite and compile checks passed (see latest entry). |
+| 17 | Phase 14 — Windows CLI Distribution & Installation System | done | Prepared `hashcode-cli` for PyPI (Python >=3.14, MIT, runtime deps, `hashcode = coding_agent.cli:main` plus legacy `coding-agent`, packaged `assets/hashcode.svg`, README/license, `version.py` with installed metadata lookup, `paths.py` user config/log paths). Added `installer/install.ps1` (Windows PowerShell 5.1+/7+, Windows/x64/ARM64 checks, Python 3.14+ detection, official `uv` download with published SHA-256 verification, isolated `uv tool install`, safe idempotent user PATH merge preserving unrelated entries, executable verification, clear file-mode exit codes and non-exiting `irm | iex` errors). Added `hashcode setup` (hidden validated input, atomic private `%APPDATA%/hashcode/config.env`, preserves `.env` and precedence, never prints secrets), `hashcode update` (official PyPI index, index-env scrubbing, version pinning, deferred self-update in active uv tool env), and `hashcode uninstall` (config preserved by default, `--purge-config` removes only HashCode-owned files, deferred cleanup). Added `.github/workflows/ci.yml`, `.github/workflows/release.yml` (published GitHub Release only; tag/version validation, tests, build/validate wheel+sdist, PyPI trusted publishing in protected `pypi` environment, release asset attachment), and `scripts/validate_dist.py`. Added `tests/test_distribution.py` (35), `tests/test_packaging.py` (6, isolated `uv tool` install/reinstall/uninstall and artifact validation), and `tests/test_installer.py` (13, PowerShell parser/library/flow and top-level error/exit-code tests). Updated README with Windows installation, `YOUR-DOMAIN.com` hosting/deployment requirements, setup/config precedence, commands, update/uninstall behavior, architecture support, troubleshooting, security, testing, and release process. Full suite: **329 tests, 2 skipped** (symlink privilege), `compileall`, Black, `uv build`, and `scripts/validate_dist.py` passed. |
 
 ## Baseline (state before this tracker was created)
 
@@ -702,3 +703,99 @@ foundations; close the listed gaps.
   that asserts project discovery, code retrieval, and the tool loop never run.
 - Tests: `uv run python -m unittest discover -s tests` -> **275 tests,
   273 passing, 2 skipped** (symlink creation unavailable). `compileall` clean.
+
+### 2026-12-16 - Phase 14 (Windows CLI Distribution & Installation System) completed
+
+- Packaging (`pyproject.toml`, `uv.lock`): distribution `hashcode-cli`
+  0.1.0, Python `>=3.14`, MIT license/readme, runtime dependencies,
+  `hashcode = "coding_agent.cli:main"` plus legacy `coding-agent` script,
+  packaged `assets/hashcode.svg`; `version.py` reports installed package
+  metadata with `"0.1.0"` fallback. Added `paths.py` for per-user config
+  (`%APPDATA%/hashcode`, `HASHCODE_CONFIG_DIR` override supported for tests)
+  and installed-package log root (current working directory); source checkouts
+  retain repository-root logs and `.env` fallback.
+- Installer (`installer/install.ps1`): Windows PowerShell 5.1/7+ compatible
+  library and top-level runner; validates Windows and x64/ARM64; detects
+  Python 3.14+; uses existing `uv` or downloads official uv zip from GitHub
+  releases and verifies its published `.sha256` before extraction/execution;
+  runs isolated `uv tool install --force --no-config --default-index
+  https://pypi.org/simple`; merges `uv tool dir --bin` into user PATH only when
+  missing while preserving unrelated entries/registry value kind; verifies
+  `hashcode --version`/`--help` output and prints next steps. Scrubs
+  third-party `UV_*` index/find-links/config env vars for uv calls. File mode
+  exits 0/1; `irm | iex` throws on failure without calling `exit`. Installer
+  tests use local fake uv/checksum/zip and in-memory registry overrides; no
+  network or real PATH changes.
+- CLI/distribution (`cli.py`, `distribution.py`, `setup_config.py`,
+  `config.py`, `llm.py`, `tools/web.py`): added `--version`/`--help`,
+  `setup` (hidden input; validates prefixes/length/placeholders; atomic private
+  config writes; preserves comments/order/unrelated keys; cancel leaves config
+  unchanged; never prints secrets), `update [VERSION]`/`--version VERSION`
+  (validates version, official PyPI index, scrubs index env, preserves config,
+  defers replacement after process exit when running inside a uv tool env),
+  and `uninstall` (confirmation, preserves config by default;
+  `--purge-config` removes only HashCode-owned config/history/temp files;
+  deferred helper survives active uv tool process). Existing project `.env`
+  and explicit environment precedence preserved; user config is fallback only.
+- Release/CI/docs: added `scripts/validate_dist.py`, `.github/workflows/ci.yml`
+  (Windows tests, compile, build/validate), and `.github/workflows/release.yml`
+  (only `release: types: [published]`; tag/version validation, tests,
+  wheel/sdist validation, `SHA256SUMS.txt`, PyPI trusted publishing via
+  protected `pypi` environment, GitHub release asset upload). Updated README
+  with Windows install/requirements/setup/commands/update/uninstall/
+  architecture/troubleshooting/security/testing/release instructions and
+  documented `https://YOUR-DOMAIN.com/install.ps1` as a placeholder with
+  HTTPS/static hosting/provenance requirements (no live domain invented).
+- Tests added: `tests/test_distribution.py` (35 tests), `tests/test_packaging.py`
+  (6 tests: distribution validation plus isolated uv tool install, startup,
+  config precedence, repeated install, deferred uninstall), and
+  `tests/test_installer.py` (13 tests: parser, architecture, Python
+  compatibility/discovery, PATH merge/registry overrides, SHA-256, mocked uv
+  download/checksum, env scrubbing, uv command flags, full mocked install flow,
+  top-level file/IEX exit behavior, missing Python).
+- Validation: `uv run python -m unittest discover -s tests` -> **329 tests,
+  2 skipped** (symlink privilege unavailable; 327 passing); `compileall` clean;
+  Black formatting applied to changed Python files; `uv build` + `scripts/
+  validate_dist.py` validated wheel/sdist contents, entry points, metadata,
+  dependencies, license, README, and logo. All Phase 14 changes remain
+  uncommitted.
+
+### 2026-12-16 - opencode-inspired terminal UI/UX
+
+- Replaced the oversized centered pixel logo with a compact three-row block
+  wordmark (`hash` muted, `code` bright) and a single identity line
+  (`build · Project`). `assets/hashcode.svg` and the truecolor rasterizer remain
+  available as the full-size brand asset.
+- Added the `opencode` theme and made it the default: warm dark palette with
+  `#eeeeee` text, `#808080` muted, `#f5a742` orange, `#7699fe` blue, `#484848`
+  borders, and muted diff colors. `monochrome`, `tokyo-night`,
+  `catppuccin-mocha`, `dracula`, and `nord` remain selectable.
+- Reworked the composer after opencode's prompt box: `┃` left rail with the
+  active agent and model, `Ask anything…  (/help for commands)` placeholder,
+  slash-command completion, `┃` continuation for wrapped or multiline input, and
+  lowercase hints (`ctrl+enter newline  enter send  /help`).
+- Replaced boxed Rich panels with inline opencode-style blocks: `▣` completion
+  markers for task reports and summaries, an inline `┃` permission dialog with
+  `△ Permission required`, `┃ Error` blocks, `✗`/`✓`/`◐` stage markers,
+  `▣ Solution`, `▣ File operations`, and `▣ Next task`. All summary fields and
+  actionable error text are preserved.
+- Added an encoding-aware glyph fallback (`symbol()`), so legacy Windows
+  consoles and cp1252 pipes render ASCII markers (`|`, `*`, `x`, `+`, `>`,
+  `!`) instead of raising `UnicodeEncodeError`.
+- Updated `tests/test_ui.py` for the new default theme, header, composer
+  fragments, toolbar hints, slash completion, and block wordmark. Updated the
+  README usage section.
+- Validation: `uv run python -m unittest discover -s tests` -> **331 tests,
+  329 passing, 2 skipped** (symlink privilege unavailable). Black clean on the
+  changed files. All changes remain uncommitted.
+
+### 2026-12-16 - Brand wordmark in the CLI and README
+
+- The CLI header now renders the `#hashcode` block wordmark from
+  `assets/hashcode_logo.py` (compact 3-row variant: gray `hash`, white `code`,
+  shaded counters) through `ui/logo.py`. The glyph data is ported into the
+  package so installed builds do not depend on the repository `assets/` folder;
+  non-UTF-8 or non-color output keeps the plain `hashcode` fallback.
+- The README header image now points at `assets/hashcode-logo-transparent.svg`.
+- Tests: `uv run python -m unittest discover -s tests` -> **331 tests, 329
+  passing, 2 skipped**.

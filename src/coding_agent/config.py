@@ -5,10 +5,61 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
-# Load environment variables from .env file in the project root.
-load_dotenv()
+from .paths import (
+    USER_CONFIG_KEYS,
+    runtime_data_root,
+    source_checkout_root,
+    user_env_file,
+)
+
+
+def _load_local_env_files() -> None:
+    """Load project .env files with existing environment variables winning.
+
+    Installed CLI users run from any project directory, so the current working
+    directory's `.env` is the primary local source. Source checkouts retain
+    their historical repository-root `.env` as a fallback for keys that were
+    not present in the environment or the current project's `.env`.
+    """
+    cwd_env = Path.cwd() / ".env"
+    load_dotenv(cwd_env)
+    root = source_checkout_root()
+    if root is not None:
+        checkout_env = root / ".env"
+        try:
+            same_file = checkout_env.resolve() == cwd_env.resolve()
+        except OSError:
+            same_file = False
+        if not same_file:
+            load_dotenv(checkout_env)
+
+
+# Existing behavior preserved: load environment variables from .env with
+# explicit environment variables taking precedence. The per-user config file
+# is only a fallback for values that are still missing.
+_load_local_env_files()
+
+
+def load_user_env_defaults(path: Path | None = None) -> list[str]:
+    """Load known HashCode keys from the per-user config if not already set."""
+    config_file = path or user_env_file()
+    try:
+        values = dotenv_values(config_file)
+    except OSError, ValueError:
+        return []
+    loaded: list[str] = []
+    for key in sorted(USER_CONFIG_KEYS):
+        value = values.get(key)
+        if value is None or key in os.environ:
+            continue
+        os.environ[key] = value
+        loaded.append(key)
+    return loaded
+
+
+load_user_env_defaults()
 
 GROQ_API_KEY: str | None = os.getenv("GROQ_API_KEY")
 TAVILY_API_KEY: str | None = os.getenv("TAVILY_API_KEY")
@@ -19,8 +70,10 @@ GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
 # Maximum number of fix-and-validate retry attempts.
 MAX_RETRIES: int = 5
 
-# Project root directory (parent of the src folder).
-PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent.parent
+# Project/runtime root for local logs. Source checkouts retain the repository
+# root; installed distributions use the current working directory so logs are
+# never written inside the isolated tool environment.
+PROJECT_ROOT: Path = runtime_data_root()
 
 # Plain-text Markdown log containing LLM prompts and responses.
 RESPONSE_LOG_PATH: Path = PROJECT_ROOT / "response.md"

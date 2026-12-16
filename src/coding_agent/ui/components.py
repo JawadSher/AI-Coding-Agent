@@ -1,55 +1,108 @@
-"""Reusable terminal views for headers, status, and concise reports."""
+"""Reusable terminal views for headers, status, and concise reports.
+
+The visual language follows opencode's terminal interface: a left-aligned
+``┃`` rail for framed content, ``▣`` completion markers, ``→``/``←`` tool
+lines, and a warm, low-contrast palette. Everything is plain Rich text so the
+same views work in a real terminal, a pipe, and the test suite.
+"""
 
 from pathlib import Path
-from rich.box import ASCII
-from rich.panel import Panel
+
 from rich.text import Text
-from rich.console import Group
+
 from .console import console
-from .logo import load_logo
+from .logo import render_wordmark, supports_logo
 from .theme_manager import theme_manager
+
+_UNICODE_SYMBOLS = {
+    "rail": "┃",
+    "mark": "▣",
+    "running": "◐",
+    "success": "✓",
+    "warning": "△",
+    "error": "✗",
+    "dot": "·",
+}
+_ASCII_SYMBOLS = {
+    "rail": "|",
+    "mark": "*",
+    "running": ">",
+    "success": "+",
+    "warning": "!",
+    "error": "x",
+    "dot": "-",
+}
+
+
+def symbol(name: str) -> str:
+    """Return a glyph the active output encoding can actually represent.
+
+    Windows pipes and legacy consoles often use cp1252, where box drawing and
+    block characters raise ``UnicodeEncodeError``. The ASCII fallbacks keep the
+    same visual structure on those terminals.
+    """
+    glyph = _UNICODE_SYMBOLS[name]
+    encoding = getattr(console.file, "encoding", None) or "utf-8"
+    try:
+        glyph.encode(encoding)
+    except UnicodeEncodeError, LookupError:
+        return _ASCII_SYMBOLS[name]
+    return glyph
 
 
 def render_header(project: str, mode: str) -> None:
-    logo_width = max(1, min(64, console.width - 4))
-    logo = (
-        load_logo(logo_width) if console.is_terminal and console.color_system else None
-    )
-    if logo is not None:
-        console.print(logo, justify="center")
+    """Show the compact wordmark and session identity above the prompt."""
+    encoding = getattr(console.file, "encoding", None)
+    if console.is_terminal and console.color_system and supports_logo(encoding):
+        console.print(render_wordmark(), justify="center")
     else:
-        console.print(Text("#hashcode", style="primary"), justify="center")
+        console.print(Text("hashcode", style="primary"), justify="center")
 
     project_name = Path(project).name or project
-    identity = Text("AI CODING AGENT", style="muted")
-    identity.append(
-        f"  |  {mode.upper()}  |  {theme_manager.name.upper()}", style="secondary"
-    )
+    identity = Text(mode, style="primary")
+    identity.append("  ·  ", style="muted")
+    identity.append(project_name, style="secondary")
     console.print(identity, justify="center")
-    console.print(Text(project_name, style="muted"), justify="center")
     console.print(
-        Text("/help commands  |  /exit to leave", style="muted"), justify="center"
+        Text("/help commands  ·  /exit to leave", style="muted"), justify="center"
     )
     console.print()
 
 
 def status(message: str, kind: str = "info") -> None:
-    from rich.text import Text
-
+    """Print a single terse progress line with an opencode-style marker."""
     tokens = {
-        "success": ("+", "success"),
-        "warning": ("!", "warning"),
-        "error": ("x", "error"),
-        "running": (">", "info"),
-        "info": ("|", "info"),
+        "success": ("success", "success"),
+        "warning": ("warning", "warning"),
+        "error": ("error", "error"),
+        "running": ("running", "info"),
+        "info": ("dot", "muted"),
     }
     icon, style = tokens.get(kind, tokens["info"])
-    text = Text(f"{icon} ", style=style)
-    text.append(message)
+    text = Text(f"{symbol(icon)} ", style=style)
+    text.append(message, style="muted" if kind == "info" else style)
     console.print(text)
 
 
+def _frame(*rows: Text) -> Text:
+    """Stack rows inside an opencode-style ``┃`` left rail."""
+    block = Text()
+    for index, row in enumerate(rows):
+        if index:
+            block.append("\n")
+        block.append(f"{symbol('rail')} ", style="border")
+        block.append_text(row)
+    return block
+
+
+def _marker(title: str, *, style: str = "primary") -> Text:
+    text = Text(f"{symbol('mark')} ", style=style)
+    text.append(title, style="primary")
+    return text
+
+
 def render_approval(request) -> None:
+    """Render a permission request as an inline framed dialog."""
     target = request.target or next(
         (
             str(request.arguments.get(key, ""))
@@ -58,53 +111,65 @@ def render_approval(request) -> None:
         ),
         "",
     )
-    lines = [
-        f"Operation: {request.operation or request.stage}",
-        f"Tool: {request.tool_name or request.stage}",
+    rows = [
+        Text(f"{symbol('warning')}  Permission required", style="permission"),
+        Text(""),
+        Text(
+            f"{request.operation or request.stage}"
+            f"  ·  {request.tool_name or request.stage}",
+            style="secondary",
+        ),
     ]
     for label, value in (
         ("Target", target),
         ("Risk", request.risk),
-        ("Reason", request.reason),
+        ("Reason approval needed", request.reason),
         ("Description", request.description),
     ):
         if value:
-            if label == "Reason":
-                label = "Reason approval needed"
-            lines.append(f"{label}: {value}")
+            row = Text(f"{label}  ", style="muted")
+            row.append(str(value), style="secondary")
+            rows.append(row)
     if request.arguments:
-        lines.append("Arguments:")
-        lines.extend(
-            f"  {key}: {str(value)[:400]}" for key, value in request.arguments.items()
-        )
+        rows.append(Text(""))
+        rows.append(Text("Arguments", style="muted"))
+        for key, value in request.arguments.items():
+            row = Text(f"  {key}  ", style="muted")
+            row.append(str(value)[:400], style="secondary")
+            rows.append(row)
     command = request.arguments.get("command")
     if command:
-        lines.append(f"Command: {str(command)[:400]}")
-    body = Text("\n".join(lines))
+        rows.append(Text(f"Command: {str(command)[:400]}", style="secondary"))
+
+    console.print()
+    console.print(_frame(*rows))
+
     if request.diff:
         from .formatter import format_diff
 
-        body = Group(
-            body,
-            Text("\nProposed changes (diff):"),
-            format_diff(_truncate(request.diff, 6000)),
-        )
+        console.print(Text("Proposed changes", style="muted"))
+        console.print(format_diff(_truncate(request.diff, 6000)))
     elif request.preview:
         preview = request.preview
         preview_text = (
-            f"\nDeletion preview: {preview.get('file_count', 0)} file(s), "
+            f"Deletion preview: {preview.get('file_count', 0)} file(s), "
             f"{preview.get('directory_count', 0)} folder(s), "
-            f"{preview.get('total_bytes', 0)} bytes\n"
+            f"{preview.get('total_bytes', 0)} bytes"
         )
-        preview_text += "\n".join(str(x) for x in preview.get("entries", [])[:10])
-        body = Group(body, Text(preview_text))
-    console.print(
-        Panel(body, title="Permission required", border_style="permission", box=ASCII)
-    )
+        console.print(Text(preview_text, style="muted"))
+        for entry in preview.get("entries", [])[:10]:
+            console.print(Text(f"  {entry}", style="muted"))
+    console.print()
 
 
 def render_error(message: str) -> None:
-    console.print(Panel(str(message), title="Error", border_style="error", box=ASCII))
+    """Render a failure without a heavy panel."""
+    block = Text()
+    block.append(f"{symbol('rail')} ", style="border")
+    block.append("Error", style="error")
+    block.append(f"\n{symbol('rail')} ", style="border")
+    block.append(str(message), style="secondary")
+    console.print(block)
 
 
 def render_verification(state) -> None:
@@ -117,18 +182,30 @@ def render_verification(state) -> None:
         and counts["failed"] == 0
         and counts["skipped"] == 0
     )
-    console.print(
-        Panel(
-            f"Validation: {state.validation_status}\n"
-            f"Checks: {counts['passed']} passed, {counts['failed']} failed, {counts['skipped']} skipped\n"
-            f"Tests: {state.tests_status} ({'executed' if state.tests_executed else 'not executed'})\n"
-            f"Lint/format: {state.lint_status}\n"
-            f"Files created: {len(state.created_files)} | modified: {len(state.modified_files)} | deleted: {len(state.deleted_paths)}",
-            title="Task report",
-            border_style="success" if success else "warning",
-            box=ASCII,
-        )
-    )
+    rows = [
+        Text(f"Validation: {state.validation_status}"),
+        Text(
+            f"Checks: {counts['passed']} passed, {counts['failed']} failed, "
+            f"{counts['skipped']} skipped"
+        ),
+        Text(
+            f"Tests: {state.tests_status} "
+            f"({'executed' if state.tests_executed else 'not executed'})"
+        ),
+        Text(f"Lint/format: {state.lint_status}"),
+        Text(
+            f"Files created: {len(state.created_files)} | "
+            f"modified: {len(state.modified_files)} | "
+            f"deleted: {len(state.deleted_paths)}"
+        ),
+    ]
+    style = "success" if success else "warning"
+    console.print()
+    console.print(_marker("Task report", style=style))
+    for row in rows:
+        line = Text("  ")
+        line.append_text(row)
+        console.print(line)
 
 
 def render_task_summary(state) -> None:
@@ -138,84 +215,84 @@ def render_task_summary(state) -> None:
         execution_status.startswith(prefix)
         for prefix in ("proposal_failed", "agent_loop_failed", "apply_error")
     )
+    rows: list[Text] = []
     if failure:
         _, _, detail = execution_status.partition(":")
         title = "Request stopped"
-        body = Text(detail.strip() or execution_status, style="error")
-        border = "error"
+        rows.append(Text(detail.strip() or execution_status, style="error"))
+        header_style = "error"
     else:
         title = "Task summary"
-        body = Text(
-            f"Agent mode: {state.agent_mode}  |  "
-            f"Validation: {state.validation_status}",
-            style="secondary",
-        )
-        border = "border"
+        row = Text(f"Agent mode: {state.agent_mode}  |  ")
+        row.append(f"Validation: {state.validation_status}", style="secondary")
+        rows.append(row)
+        header_style = "primary"
 
     changed = (
         len(state.modified_files) + len(state.created_files) + len(state.deleted_paths)
     )
     if changed or failure:
-        body = Group(
-            body,
+        rows.append(
             Text(
                 f"{len(state.created_files)} created  |  "
                 f"{len(state.modified_files)} modified  |  "
                 f"{len(state.deleted_paths)} deleted",
                 style="muted",
-            ),
+            )
         )
     if failure and not changed:
-        body = Group(body, Text("No files changed.", style="muted"))
+        rows.append(Text("No files changed.", style="muted"))
     test_execution = "yes" if state.tests_executed else "no"
-    body = Group(
-        body,
+    rows.append(
         Text(
             f"Tests executed: {test_execution} (status: {state.tests_status})  |  "
             f"Lint/format: {state.lint_status}",
             style="secondary",
-        ),
+        )
     )
     if state.tests_executed and state.test_results:
-        body = Group(body, Text(_summary_excerpt(state.test_results), style="muted"))
+        rows.append(Text(_summary_excerpt(state.test_results), style="muted"))
     if state.lint_status == "failed" and state.lint_results:
-        body = Group(body, Text(_summary_excerpt(state.lint_results), style="warning"))
+        rows.append(Text(_summary_excerpt(state.lint_results), style="warning"))
     if state.validation_errors:
         error_lines = [str(error) for error in state.validation_errors[:3]]
-        body = Group(
-            body,
-            Text("Issues: " + "  |  ".join(error_lines), style="warning"),
-        )
+        rows.append(Text("Issues: " + "  |  ".join(error_lines), style="warning"))
         if len(state.validation_errors) > 3:
-            body = Group(
-                body,
+            rows.append(
                 Text(
                     f"... and {len(state.validation_errors) - 3} more issues",
                     style="muted",
-                ),
+                )
             )
     if state.rejected_operations or state.skipped_operations:
-        body = Group(
-            body,
+        rows.append(
             Text(
                 f"Rejected: {len(state.rejected_operations)}  |  "
                 f"Skipped: {len(state.skipped_operations)}",
                 style="muted",
-            ),
+            )
         )
     conflicts = (state.rollback_result or {}).get("conflicts", [])
     if conflicts:
-        conflict_text = "; ".join(
-            f"Rollback conflict: {item.get('path')} ({item.get('reason')})"
-            for item in conflicts[:3]
+        rows.append(
+            Text(
+                "; ".join(
+                    f"Rollback conflict: {item.get('path')} ({item.get('reason')})"
+                    for item in conflicts[:3]
+                ),
+                style="warning",
+            )
         )
-        body = Group(body, Text(conflict_text, style="warning"))
     if state.rollback_result and not state.rollback_result.get("success", True):
-        body = Group(body, Text("Rollback: incomplete", style="warning"))
+        rows.append(Text("Rollback: incomplete", style="warning"))
 
-    console.print(
-        Panel(body, title=title, border_style=border, box=ASCII, padding=(0, 1))
-    )
+    console.print()
+    console.print(_marker(title, style=header_style))
+    for row in rows:
+        line = Text("  ")
+        line.append_text(row)
+        console.print(line)
+
     paths = [
         f"{item.get('action', 'changed')} {item.get('path', '')}"
         for item in state.change_summary[:5]
@@ -239,7 +316,7 @@ def render_task_summary(state) -> None:
 def render_response(message: str, *, heading: str = "") -> None:
     """Render assistant text with restrained chat-style spacing."""
     if heading:
-        console.print(Text(heading, style="muted"))
+        console.print(_marker(heading, style="muted"))
     if message.strip():
         console.print(Text(message.strip(), style="assistant"))
 

@@ -10,8 +10,79 @@ from pathlib import Path
 
 from rich.text import Text
 
-_LOGO_PATH = Path(__file__).resolve().parents[3] / "assets" / "hashcode.svg"
+_LOGO_PATH = Path(__file__).resolve().parent.parent / "assets" / "hashcode.svg"
 _NUMBER_OR_COMMAND = re.compile(r"[MLZ]|[-+]?(?:\d+(?:\.\d*)?|\.\d+)")
+
+# Brand glyphs from assets/hashcode_logo.py: 4 cells wide x 6 rows.
+# X = solid, D = shaded counter, . = empty.
+_LOGO_FONT = {
+    "h": ["X...", "XXX.", "X..X", "XDDX", "XDDX", "XDDX"],
+    "a": ["....", "XXXX", "...X", "XXXX", "XDDX", "XXXX"],
+    "s": ["....", "XXXX", "X...", "XXXX", "DDDX", "XXXX"],
+    "c": ["....", "XXXX", "X...", "XDDD", "XDDD", "XXXX"],
+    "o": ["....", "XXXX", "X..X", "XDDX", "XDDX", "XXXX"],
+    "d": ["...X", "XXXX", "X..X", "XDDX", "XDDX", "XXXX"],
+    "e": ["....", "XXXX", "X..X", "XXXX", "XDDD", "XXXX"],
+}
+_BLACK = (0, 0, 0)
+_HASH_COLORS = ((116, 116, 116), (28, 28, 28))
+_CODE_COLORS = ((255, 255, 255), (61, 61, 61))
+_LETTERS = [(character, *_HASH_COLORS) for character in "hash"] + [
+    (character, *_CODE_COLORS) for character in "code"
+]
+
+
+def _hash_bitmap() -> list[list[tuple[int, int, int]]]:
+    """The ``#`` mark: five cells wide with two stems and two cross bars."""
+    stems = {1, 3}
+    return [
+        [_HASH_COLORS[0] if (x in stems or y in (1, 3)) else _BLACK for x in range(5)]
+        for y in range(6)
+    ]
+
+
+def _logo_pixels() -> list[list[tuple[int, int, int]]]:
+    """Rasterize the wordmark at one pixel per glyph cell."""
+    rows = _hash_bitmap()
+    for index, (character, solid, shade) in enumerate(_LETTERS):
+        if index:
+            for row in rows:
+                row.append(_BLACK)
+        glyph = [
+            [{"X": solid, "D": shade}.get(cell, _BLACK) for cell in line]
+            for line in _LOGO_FONT[character]
+        ]
+        for row, glyph_row in zip(rows, glyph):
+            row.extend(glyph_row)
+    return rows
+
+
+def supports_logo(encoding: str | None = None) -> bool:
+    """Whether the output encoding can represent the half-block logo."""
+    try:
+        "▀".encode(encoding or "utf-8")
+    except UnicodeEncodeError, LookupError:
+        return False
+    return True
+
+
+def render_wordmark() -> Text:
+    """Return the branded block wordmark as truecolor Rich text."""
+    pixels = _logo_pixels()
+    text = Text()
+    for y in range(0, len(pixels), 2):
+        if y:
+            text.append("\n")
+        top_row = pixels[y]
+        bottom_row = pixels[y + 1] if y + 1 < len(pixels) else [_BLACK] * len(top_row)
+        for top, bottom in zip(top_row, bottom_row):
+            if top == _BLACK and bottom == _BLACK:
+                text.append(" ")
+                continue
+            foreground = "#%02x%02x%02x" % top
+            background = "#%02x%02x%02x" % bottom
+            text.append("▀", style=f"{foreground} on {background}")
+    return text
 
 
 @lru_cache(maxsize=1)

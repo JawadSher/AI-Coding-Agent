@@ -1,6 +1,6 @@
 <div align="center">
 
-<h1 align="center"><img src="assets/hashcode.svg" alt="HashCode Logo" width="600"/></h1>
+<h1 align="center"><img src="assets/hashcode-logo-transparent.svg" alt="HashCode Logo" width="600"/></h1>
 
 
 <p align="center"><strong>A terminal-first AI software engineer powered by Python, LangGraph, Groq, and Tavily</strong></p>
@@ -43,6 +43,9 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 ## Highlights
 
 - LangGraph-based stateful workflow with checkpointing
+- Installable Windows CLI (`hashcode` from the `hashcode-cli` package) with a one-command PowerShell installer, isolated `uv` tool environment, no administrator rights, and no repository clone
+- Guided first-time API setup (`hashcode setup`) that validates and stores keys in a private per-user configuration file without printing them
+- Built-in `hashcode update` (including version pinning) and `hashcode uninstall` commands that preserve user configuration unless explicitly asked to remove it
 - Intent-aware routing: casual conversation (`hi`, `how are you?`, `thanks`, capability questions, general questions with no project reference) is answered directly without project discovery, approval prompts, or tool calls
 - Direct answer completion: when the dynamic loop answers without changing files in Build mode, the answer is reported without extra proposal/approval LLM calls
 - Streaming Groq responses in the terminal
@@ -171,6 +174,14 @@ coding-agent/
 ├── README.md
 ├── LICENSE
 ├── .env.example
+├── .github/
+│   └── workflows/
+│       ├── ci.yml
+│       └── release.yml
+├── installer/
+│   └── install.ps1
+├── scripts/
+│   └── validate_dist.py
 ├── docs/
 │   ├── architecture.md
 │   └── architecture-assessment.md
@@ -178,8 +189,14 @@ coding-agent/
 │   └── src/
 ├── src/
 │   └── coding_agent/
+│       ├── assets/
+│       │   └── hashcode.svg
 │       ├── cli.py
 │       ├── config.py
+│       ├── distribution.py
+│       ├── paths.py
+│       ├── setup_config.py
+│       ├── version.py
 │       ├── context/
 │       │   ├── __init__.py
 │       │   ├── compaction.py
@@ -223,11 +240,22 @@ coding-agent/
 
 ## Requirements
 
-- Windows, macOS, or Linux
+### Installed Windows CLI
+
+- Windows 10/11 on **x64** or **ARM64** (other architectures are rejected by the installer)
+- Python 3.14 or newer for the matching architecture (the installer checks for a compatible Python and reports a clear error if it is missing)
+- Windows PowerShell 5.1 or PowerShell 7+ to run the installer
+- Internet access to the official PyPI index (`https://pypi.org/simple`) and, when `uv` is not already installed, the official `uv` GitHub releases
+- A [Groq](https://console.groq.com/) API key (`gsk_...`) and a [Tavily](https://app.tavily.com/) API key (`tvly-...`)
+- No administrator privileges are required
+
+`uv` is installed automatically into the current user's profile when it is missing. Existing `uv` installations and user configuration are left in place.
+
+### Source checkout (development)
+
+- Windows, macOS, or Linux for the existing Python workflow
 - Python 3.14+
 - [uv](https://docs.astral.sh/uv/) package manager
-- A Groq API key
-- A Tavily API key
 
 For C/C++ validation or formatting, optional tools include `gcc`, `g++`, and `clang-format`.
 
@@ -235,22 +263,69 @@ For C/C++ validation or formatting, optional tools include `gcc`, `g++`, and `cl
 
 ## Installation
 
-### 1. Clone the repository
+### Install on Windows (recommended)
 
-```bash
-git clone https://github.com/YOUR_USERNAME/coding-agent.git
-cd coding-agent
+The target experience is one PowerShell command:
+
+```powershell
+irm https://YOUR-DOMAIN.com/install.ps1 | iex
 ```
 
-### 2. Install dependencies
+> **Important:** `YOUR-DOMAIN.com` is an intentional placeholder. No installer domain is
+> hosted by this repository yet. The command only works after a maintainer deploys
+> `installer/install.ps1` over HTTPS at that path and publishes a release; see
+> [Installer hosting and deployment requirements](#installer-hosting-and-deployment-requirements).
+> Do not replace the placeholder with an unverified third-party mirror.
+
+The installer:
+
+1. Detects Windows and the processor architecture (x64 or ARM64; other architectures are rejected).
+2. Finds a compatible Python 3.14+ installation.
+3. Uses an existing `uv` installation, or downloads the official `uv` release zip for the architecture, verifies its published `.sha256` checksum, and only then installs it under the user profile.
+4. Installs the published `hashcode-cli` package from the official PyPI index into an isolated `uv` tool environment (never a clone, global package install, or editable/development install).
+5. Adds the tool executable directory to the **user** PATH only when it is not already present, preserving unrelated PATH entries and the registry value type.
+6. Verifies `hashcode --version` and `hashcode --help` before reporting success.
+7. Never modifies or deletes existing HashCode configuration.
+
+The installer is idempotent: running it again updates/replaces the single `hashcode-cli` tool environment instead of creating duplicates. An interrupted run can safely be repeated. It never requests administrator rights and never runs arbitrary remote commands.
+
+Once a maintainer has published a release, the same isolated installation can also be performed directly with `uv`:
+
+```powershell
+uv tool install --no-config --default-index https://pypi.org/simple hashcode-cli
+```
+
+The PyPI distribution name is `hashcode-cli` (the `hashcode` name on PyPI belongs to an unrelated project). It provides the `hashcode` command and a backward-compatible `coding-agent` entry point.
+
+### Installer hosting and deployment requirements
+
+`installer/install.ps1` is ready for static hosting, but this repository does **not** operate a public domain for it. To host it:
+
+- **Exact URL:** publish the repository's `installer/install.ps1` unmodified at `https://YOUR-DOMAIN.com/install.ps1` (HTTPS only, with a valid certificate; no plain HTTP, no self-signed certificate instructions, and no redirects to untrusted origins).
+- **Serve bytes, not generated commands:** use a static file host/CDN with a `text/plain` or `application/octet-stream` content type. Do not make the URL return per-user scripts or proxy arbitrary content. Because `irm ... | iex` executes whatever that URL returns, the domain and its write access must be tightly controlled.
+- **Verify provenance:** record the SHA-256 of `installer/install.ps1` in the GitHub release notes or a signed release artifact and verify the hosted file matches (for example, compare `Get-FileHash` of the deployed file with the release checksum). Keep the installer source in this repository so users can inspect it before running.
+- **Official download sources only:** the installer queries only `https://github.com/astral-sh/uv/releases/download/...` for `uv` and validates the published `.sha256` checksum before extracting or running it. It installs HashCode only from `https://pypi.org/simple`, ignores third-party `UV_*` index/find-links/configuration environment variables for that invocation, and rejects invalid version strings.
+- **No secrets or privilege escalation:** do not add credentials, tokens, administrator checks, or `Set-ExecutionPolicy` machine-wide changes to the hosted script. Installer updates should be released and reviewed through the repository.
+- **Safe behavior:** the script uses user-level directories only, preserves unrelated PATH entries/files, and is safe to rerun after an interruption.
+
+If you cannot host the script yet, use the source checkout or the direct `uv tool install` command above after a release is published.
+
+### Install from source (development)
+
+1. Clone the repository:
+
+```bash
+git clone https://github.com/JawadSher/HashCode.git
+cd HashCode
+```
+
+2. Install dependencies into the project environment:
 
 ```bash
 uv sync
 ```
 
-### 3. Configure API keys
-
-Create a local `.env` file:
+3. Configure API keys with a project `.env` file or the guided setup:
 
 ```bash
 cp .env.example .env
@@ -269,27 +344,109 @@ TAVILY_API_KEY=your_tavily_api_key_here
 # CODING_AGENT_DEBUG=0
 ```
 
-Never commit `.env` or paste API keys into source files or logs.
+Existing project `.env` files remain fully supported. You can also run `uv run hashcode setup` to store your keys in the per-user configuration file described below. Never commit `.env` or paste API keys into source files or logs.
+
+---
+
+## Windows CLI Commands
+
+### First-time setup
+
+After installation, open a new terminal (or use the current one after the installer refreshed PATH) and run:
+
+```powershell
+hashcode setup
+```
+
+`hashcode setup`:
+
+- Shows only whether each key is configured or missing/invalid; it never prints a key value.
+- Reads input hidden while typing and validates that `GROQ_API_KEY` starts with `gsk_` and `TAVILY_API_KEY` starts with `tvly-`, is long enough, and is not a placeholder or malformed value.
+- Writes keys atomically to `%APPDATA%\hashcode\config.env` (or `$env:HASHCODE_CONFIG_DIR\config.env` when that test/advanced override is set), preserving comments, unrelated settings, and key order.
+- Keeps a valid existing key when you press Enter on a blank answer; forces replacement of an invalid existing value.
+- Leaves the configuration unchanged if you cancel with `Ctrl+C` or the write fails.
+- Preserves project `.env` files and environment variables. Configuration precedence is: explicit environment variables → current project `.env` → source-checkout `.env` (when running from a checkout) → per-user `%APPDATA%\hashcode\config.env`. Environment variables always win, so `hashcode setup` never overrides an explicitly set key.
+
+The per-user configuration file is private to your account; it is never included in the package or installer, and HashCode never logs its values.
+
+### Start HashCode
+
+Change to any project directory and run:
+
+```powershell
+hashcode
+```
+
+HashCode starts its terminal interface in the current directory, detects the project, and distinguishes casual conversation from project work. Run `hashcode --help` for all options.
+
+### Command reference
+
+| Command | Purpose |
+|---|---|
+| `hashcode` | Start the interactive agent in the current directory |
+| `hashcode --version` / `hashcode -V` | Show the installed version |
+| `hashcode --help` / `hashcode -h` | Show usage and commands |
+| `hashcode setup` | Guide configuration of `GROQ_API_KEY` and `TAVILY_API_KEY` |
+| `hashcode update` | Update to the latest published release from official PyPI |
+| `hashcode update 0.2.0` / `hashcode update --version 0.2.0` | Install (pin) a specific release version |
+| `hashcode uninstall` | Remove the HashCode tool; user configuration is preserved |
+| `hashcode uninstall --purge-config` | Also remove HashCode-owned configuration/history files |
+| `hashcode uninstall --yes` / `-y` | Skip the uninstall confirmation prompt |
+
+### Updating
+
+```powershell
+hashcode update
+# or pin a specific published release
+hashcode update 0.2.0
+```
+
+- Updates replace the existing isolated `uv` tool environment in one step; no duplicate tool installations are created.
+- Installs come only from `https://pypi.org/simple` with third-party uv index/find-links configuration ignored for the command.
+- Version strings are validated before use; invalid values are rejected with exit code `2`.
+- Existing user configuration is preserved. A failed update leaves the working installation usable and does not modify configuration.
+- When `hashcode update` runs from inside the `uv`-managed tool environment on Windows, replacement is scheduled to run after the current HashCode process exits so the running installation is not mutated underneath itself. Exit HashCode and wait for the update to finish, then check `hashcode --version` in a new terminal.
+
+### Uninstalling
+
+```powershell
+hashcode uninstall
+```
+
+By default only HashCode itself is removed from the `uv` tool environment. API configuration (`%APPDATA%\hashcode\config.env`), theme preferences (`config.json`), and history are preserved. Project files and logs (`response.md`, `events.jsonl`) are never touched.
+
+To explicitly remove HashCode-owned user configuration as well:
+
+```powershell
+hashcode uninstall --purge-config
+```
+
+You will be asked to confirm (or pass `--yes` in scripts). `--purge-config` removes only HashCode-owned files in `%APPDATA%\hashcode` (`config.env`, `config.json`, `history`, and `.config.env.*` temporary files) and removes the directory only if it is then empty. Unrelated files in that directory, other environment variables, and all projects/logs are left in place.
+
+When run from inside the active `uv` tool environment, uninstall is scheduled to run after HashCode exits. The helper retries briefly if files are still in use. If it cannot complete, run `uv tool uninstall hashcode-cli` manually after closing HashCode; configuration cleanup only happens after a successful uninstall.
 
 ---
 
 ## Usage
 
-The interactive terminal opens with the scaled HashCode wordmark rendered from
-`assets/hashcode.svg`, a compact project/mode header, and an input footer that
-shows the active mode, permission setting, model, and keyboard shortcuts. Press
-Enter to send and Ctrl+Enter to add a line. Task results use compact summaries;
-provider errors are shown once with their actionable reason. The interface uses
-a restrained monochrome theme by default. Use
-`/help` to see commands, `/theme` to list themes, and `/theme nord` (or
-`tokyo-night`, `catppuccin-mocha`, `dracula`, `monochrome`) to switch and save a
-preference. `/mode` displays the current mode; `/mode build`, `/mode plan`,
-`/mode explore`, or `/mode review` changes the session mode. `/status`, `/clear`,
-and `/exit` are also available. Commands are handled locally and are not sent
-to the model. Preferences use `%APPDATA%/hashcode/config.json` on Windows and
-`$XDG_CONFIG_HOME/hashcode/config.json` (or `~/.config/hashcode/config.json`) on
-Linux and macOS. `NO_COLOR` disables color, and piped/non-TTY sessions use plain
-input and output.
+The interactive terminal opens with a compact three-row block wordmark and an
+opencode-inspired composer: a `┃` rail showing the active agent and model, a
+placeholder on the empty line, slash-command completion, and a hint row with
+the keyboard shortcuts. Press Enter to send and Ctrl+Enter to add a line.
+Output uses the same visual language: `▣` completion markers, inline `┃`
+permission dialogs, `✗`/`✓` stage markers, and compact task summaries; provider
+errors are shown once with their actionable reason. The default theme is
+`opencode` (warm dark palette). Use `/help` to see commands, `/theme` to list
+themes, and `/theme monochrome` (or `tokyo-night`, `catppuccin-mocha`,
+`dracula`, `nord`) to switch and save a preference. On legacy or non-UTF-8
+terminals the markers fall back to ASCII. `/mode` displays the current mode;
+`/mode build`, `/mode plan`, `/mode explore`, or `/mode review` changes the
+session mode. `/status`, `/clear`, and `/exit` are also available. Commands
+are handled locally and are not sent to the model. Preferences use
+`%APPDATA%/hashcode/config.json` on Windows and
+`$XDG_CONFIG_HOME/hashcode/config.json` (or `~/.config/hashcode/config.json`)
+on Linux and macOS. `NO_COLOR` disables color, and piped/non-TTY sessions use
+plain input and output.
 
 ### Run with Python
 
@@ -306,9 +463,13 @@ system Python fails with `ModuleNotFoundError` for dependencies such as `rich`.
 
 ### Run through the installed CLI
 
-```bash
-uv run coding-agent
+Once HashCode is installed with the Windows installer or `uv tool install hashcode-cli`, start it from any project directory:
+
+```powershell
+hashcode
 ```
+
+In a source checkout, use `uv run hashcode` (the legacy `uv run coding-agent` entry point is also available) or `uv run python main.py`.
 
 ### Exit the agent
 
@@ -620,14 +781,39 @@ Then enter:
 
 ---
 
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `hashcode` is not recognized after installation | Open a **new** terminal so the updated user PATH is loaded. The installer adds `%USERPROFILE%\.local\bin` (or `uv`'s tool bin directory) only if missing and prints the exact directory. You can call the printed `hashcode.exe` path directly to test it. |
+| Installer reports `Python 3.14 or newer was not found` | Install 64-bit or ARM64 Python 3.14+ from [python.org/downloads/windows](https://www.python.org/downloads/windows/) with "Add python.exe to PATH" checked, then rerun the installer. The architecture must match Windows. |
+| Installer reports an unsupported Windows architecture | Only x64 and ARM64 are supported. Check `$env:PROCESSOR_ARCHITECTURE` and use a matching Python/uv build; x86 and other architectures are intentionally rejected. |
+| Installer or `uv` is blocked by execution policy | Run the installer in the current process with `irm ... | iex`, or explicitly allow just that process: `powershell -ExecutionPolicy Bypass -File .\installer\install.ps1`. Do not disable execution policy machine-wide. |
+| `uv was not found` from `hashcode update` or `hashcode uninstall` | Rerun the installer (it installs official `uv` and verifies its checksum), or install `uv` from [docs.astral.sh/uv](https://docs.astral.sh/uv/). Ensure `uv.exe` is on PATH or in `%USERPROFILE%\.local\bin`. |
+| `hashcode update` says the update is scheduled | The update runs in a detached helper after the current HashCode process exits so the running tool environment is not replaced in place. Exit HashCode, wait briefly, then run `hashcode --version` in a new terminal. If it is still on the old version, close other HashCode windows and rerun the installer. |
+| `hashcode` still exists after `hashcode uninstall` | Uninstall is deferred until the active HashCode process exits and retries if files are briefly locked. Exit all HashCode processes, wait a few seconds, then check `uv tool list`. If needed, run `uv tool uninstall hashcode-cli` manually; configuration is only purged after a successful uninstall. |
+| `Invalid GROQ_API_KEY` / `Invalid TAVILY_API_KEY` during setup | Keys must start with `gsk_` and `tvly-` respectively, contain no spaces, be at least 16 characters, and not be placeholders. Use real keys from the provider consoles; the value is never echoed. |
+| Missing or rejected API credentials when starting | Run `hashcode setup`, or check for an overriding project `.env` or environment variable. Precedence is explicit environment → project `.env` → user config. |
+| Configuration needs to be reset | Run `hashcode setup` again (updates only the selected keys atomically), or `hashcode uninstall --purge-config` after closing HashCode to remove HashCode-owned config/history. |
+| Installer/update cannot reach PyPI or GitHub | Verify HTTPS access to `pypi.org` and `github.com` and proxy/firewall settings. HashCode ignores third-party `UV_INDEX*`/`UV_FIND_LINKS`/`UV_CONFIG_FILE` settings for its installs and always targets official PyPI; `HTTPS_PROXY`/`HTTP_PROXY` proxy variables are still honored by the tools. |
+| Repeated installation | Safe. The installer replaces the single `uv` tool environment and preserves configuration, PATH entries, and unrelated files. |
+| Installer fails while downloading `uv` | The SHA-256 checksum is verified against the published `.sha256` file and invalid/unavailable downloads are rejected before extraction or execution. Check the error, remove broken partial downloads (the installer uses a temporary directory), and rerun. |
+
+Installer and update/uninstall tests use local fakes and mocks; they never require paid API calls and do not touch the real user PATH or configuration.
+
+---
+
 ## Safety and Security
 
 The agent is designed with the following constraints:
 
+- The Windows installer requires no administrator privileges, hardcodes no credentials, installs only into user-level directories, is safe to rerun after an interruption, and verifies the official `uv` download checksum before using it.
+- Distribution installs and updates come only from the official PyPI index in an isolated `uv` tool environment; third-party uv index/find-links/configuration environment variables are scrubbed for those commands. Published releases are built, validated, and published through the protected GitHub release workflow with PyPI trusted publishing (no long-lived PyPI tokens).
+- API keys are accepted from explicit environment variables, a project `.env` file, or the private per-user `%APPDATA%\hashcode\config.env` fallback; `hashcode setup` never prints keys, validates their format, and writes configuration atomically. Keys are never written into generated files or logs.
+- Uninstall removes only the HashCode tool, preserves configuration unless `--purge-config` is explicitly requested, and even then removes only HashCode-owned files and leaves unrelated files and project logs intact.
 - Filesystem operations are restricted to the approved project scope; paths are resolved against that root and traversal or symlink/junction escapes are rejected for reads, searches, writes, and deletes.
 - Every LLM tool call is schema-validated and classified by the permission engine before execution; denied or rejected calls are returned as structured results, never executed.
 - Source and web content are treated as untrusted.
-- API secrets are loaded only from environment variables.
 - API keys are never written into generated files or committed logs.
 - File edits require explicit run-level approval.
 - Existing code is backed up before targeted writes or deletes; backups use numbered names rather than overwriting earlier copies.
@@ -668,7 +854,53 @@ Format Python source:
 uv run black src main.py tests
 ```
 
-Tests use mocked LLM responses and temporary directories; none make paid API calls. See [docs/architecture.md §12](docs/architecture.md#12-how-to-run-tests) for the full testing notes.
+Validate built wheel/source distributions after `uv build --out-dir dist`:
+
+```bash
+uv run python scripts/validate_dist.py dist
+```
+
+Tests use mocked LLM responses, temporary directories, PowerShell library mode with local fakes, and in-memory registry overrides; none make paid API calls or modify your real installed tool, PATH, or user configuration. Distribution tests build the package and run isolated `uv tool` install/update/uninstall checks in temporary tool, bin, and config directories. Installer tests cover parsing under Windows PowerShell 5.1+, architecture detection, Python discovery/version checks, PATH merging/idempotency, SHA-256 validation, environment scrubbing, mocked `uv` download/install flows, top-level file and `irm | iex` error behavior, and missing-Python/unsupported-architecture errors. GitHub Actions runs these checks on `windows-latest` (`.github/workflows/ci.yml`). See [docs/architecture.md §12](docs/architecture.md#12-how-to-run-tests) for the full testing notes.
+
+### Manual installed-CLI smoke check
+
+After installing on Windows, run:
+
+```powershell
+hashcode --version
+hashcode --help
+hashcode setup
+cd D:\path\to\a\project
+hashcode
+```
+
+In the interactive session, verify project detection, terminal input/submission, theme commands, approval prompts, and that exiting works. Project logs (`response.md` and `events.jsonl`) are written in the current project directory for installed packages. Run `hashcode` from a different project directory to confirm it launches from any working directory, and reinstall/update to confirm existing user configuration is preserved.
+
+---
+
+## Release and Publishing (Maintainers)
+
+HashCode is prepared for distribution as the `hashcode-cli` package on PyPI. This repository's workflows do not publish until a maintainer completes the GitHub/PyPI setup below and publishes a GitHub Release.
+
+### One-time setup
+
+1. Create/claim the `hashcode-cli` project on PyPI and configure a **trusted publisher** for GitHub Actions:
+   - owner: `JawadSher`
+   - repository: `HashCode`
+   - workflow filename: `release.yml`
+   - environment: `pypi`
+2. In the GitHub repository, create an environment named `pypi` (Settings → Environments) and protect it with required reviewers and deployment branches/tags limited to maintainers. No long-lived PyPI API token needs to be stored.
+3. Host `installer/install.ps1` at `https://YOUR-DOMAIN.com/install.ps1` according to [Installer hosting and deployment requirements](#installer-hosting-and-deployment-requirements). Update the documentation/links once a real domain exists; the repository intentionally keeps `YOUR-DOMAIN.com` as a placeholder.
+
+### Cutting a release
+
+1. Update `version` in `pyproject.toml` (and refresh `uv.lock` if needed), merge the change to `main`, and confirm tests pass locally.
+2. Create and push a version tag such as `v0.2.0`, and create a GitHub Release for that tag. **Publishing the GitHub Release** (`release: types: [published]`) is the only trigger for `.github/workflows/release.yml`; ordinary pushes, pull requests, and arbitrary branches never publish.
+3. The release workflow validates that the tag is a versioned release matching `pyproject.toml`, installs locked dependencies on Windows, compiles and runs the full test suite, builds the wheel and source distribution, validates their metadata/entry points/assets with `scripts/validate_dist.py`, and generates `SHA256SUMS.txt`.
+4. The `publish-pypi` job uses GitHub OIDC trusted publishing inside the protected `pypi` environment to upload the validated artifacts. The release job then attaches the wheel, sdist, and `SHA256SUMS.txt` to the GitHub Release.
+5. Verify the published release page has the artifacts and checksums, verify `https://YOUR-DOMAIN.com/install.ps1` matches the release's installer source/hash, and run a fresh install/update/uninstall smoke test.
+
+Do not store PyPI tokens in repository secrets, do not add `push`/`pull_request`/`workflow_dispatch` triggers to the publish workflow, and do not upload unreviewed artifacts built from untrusted code. All distribution artifacts must come from the workflow's validated build job.
 
 ---
 

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows tests, package build, and installer checks
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.7"
+          enable-cache: true
+
+      - name: Install Python 3.14 and locked dependencies
+        shell: pwsh
+        run: |
+          uv python install 3.14
+          uv sync --locked
+
+      - name: Compile sources
+        shell: pwsh
+        run: uv run python -m compileall -q src main.py tests scripts
+
+      - name: Run tests
+        shell: pwsh
+        run: uv run python -m unittest discover -s tests -v
+
+      - name: Build and validate wheel and source distribution
+        shell: pwsh
+        run: |
+          uv build --out-dir dist
+          uv run python scripts/validate_dist.py dist

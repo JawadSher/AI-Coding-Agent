@@ -1,44 +1,100 @@
-"""Interactive input and slash-command parsing."""
+"""Interactive input, framed prompt, and slash-command parsing.
+
+The prompt mirrors opencode's composer: a ``┃`` left rail with the active
+agent and model, a placeholder on the empty line, a muted hint row, and slash
+command completion. Non-TTY sessions keep a plain ``input()`` fallback.
+"""
 
 import builtins
 import sys
 from dataclasses import dataclass
+
+from rich.text import Text
+
 from .console import console
 from ..config import GROQ_MODEL, PERMISSION_MODE
-from rich.text import Text
 from .theme_manager import theme_manager
 
 try:
     from prompt_toolkit import PromptSession
+    from prompt_toolkit.completion import Completer, Completion
     from prompt_toolkit.history import FileHistory
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.keys import Keys
     from prompt_toolkit.styles import Style
 except ImportError:  # pragma: no cover
     PromptSession = FileHistory = KeyBindings = Keys = Style = None
+    Completer = Completion = None
 
 _session = None
 _mode = "build"
 _mode_overridden = False
+_EMPTY_LABELS = {"", "›"}
+
+COMMANDS = ("/help", "/theme", "/mode", "/status", "/clear", "/exit")
+
+
+class _SlashCommandCompleter(Completer):  # type: ignore[misc]
+    """Complete slash commands while the composer starts with ``/``."""
+
+    def get_completions(self, document, complete_event):
+        text = document.text_before_cursor
+        if not text.startswith("/") or " " in text:
+            return
+        for command in COMMANDS:
+            if command.startswith(text):
+                yield Completion(command, start_position=-len(text))
 
 
 def _prompt_toolbar():
     return [
-        ("class:toolbar.mode", f" {_mode.upper()} "),
-        ("class:toolbar", f" | {PERMISSION_MODE.upper()} | {GROQ_MODEL}  "),
-        ("class:toolbar.hint", "Ctrl+Enter newline  |  Enter send  |  /help"),
+        ("class:toolbar.mode", f" {_mode.capitalize()} "),
+        ("class:toolbar.model", f" {GROQ_MODEL}  {PERMISSION_MODE.upper()} "),
+        ("class:toolbar.hint", " ctrl+enter newline  enter send  /help "),
     ]
 
 
 def _prompt_style():
     return Style.from_dict(
         {
-            "prompt": "bold #eeeeee",
-            "bottom-toolbar": "bg:#202020 #888888",
+            "prompt": "#eeeeee",
+            "prompt.mode": "bold #eeeeee",
+            "prompt.meta": "#808080",
+            "prompt.border": "#484848",
+            "placeholder": "#606060",
+            "bottom-toolbar": "bg:#101010 #808080",
             "toolbar.mode": "bg:#303030 #ffffff bold",
-            "toolbar.hint": "bg:#202020 #777777",
+            "toolbar.model": "#b0b0b0",
+            "toolbar.hint": "#606060",
+            "completion-menu.completion": "bg:#202020 #b0b0b0",
+            "completion-menu.completion.current": "bg:#303030 #ffffff",
         }
     )
+
+
+def _prompt_message(message: str):
+    """Build the composer text: a framed meta line or a framed question."""
+    label = message.strip()
+    if label and label not in _EMPTY_LABELS:
+        return [("class:prompt.border", "┃"), ("class:prompt", f" {label} ")]
+    return [
+        ("class:prompt.border", "┃"),
+        ("class:prompt.mode", f" {_mode.capitalize()} "),
+        ("class:prompt.meta", f" {GROQ_MODEL} "),
+        ("", "\n"),
+        ("class:prompt.border", "┃"),
+        ("class:prompt", " "),
+    ]
+
+
+def _prompt_continuation(width, line_number, is_soft_wrap):
+    return [("class:prompt.border", "┃"), ("class:prompt", " " * max(1, width - 1))]
+
+
+def _prompt_placeholder(message: str):
+    if message.strip() in _EMPTY_LABELS:
+        return "Ask anything…  (/help for commands)"
+    return None
 
 
 def _multiline_key_bindings():
@@ -69,8 +125,9 @@ def has_mode_override() -> bool:
 
 
 def _plain_input(message: str) -> str:
+    label = message if message.strip() else "\n› "
     try:
-        return builtins.input(message)
+        return builtins.input(label)
     except KeyboardInterrupt:
         console.print(Text("\nInput cancelled.", style="warning"))
         return ""
@@ -95,14 +152,19 @@ def prompt_input(message: str, *, input_fn=None) -> str:
             # Some embedded terminals report TTY input without exposing a usable
             # native console. Fall back to ordinary input in that case.
             return _plain_input(message)
+    is_main = message.strip() in _EMPTY_LABELS
+    options = {
+        "multiline": False,
+        "key_bindings": _multiline_key_bindings(),
+        "bottom_toolbar": _prompt_toolbar(),
+        "placeholder": _prompt_placeholder(message),
+        "prompt_continuation": _prompt_continuation,
+    }
+    if is_main and Completer is not None:
+        options["completer"] = _SlashCommandCompleter()
+        options["complete_while_typing"] = True
     try:
-        prompt_label = message.strip() or "›"
-        return _session.prompt(
-            [("class:prompt", f"{prompt_label} ")],
-            multiline=False,
-            key_bindings=_multiline_key_bindings(),
-            bottom_toolbar=_prompt_toolbar(),
-        )
+        return _session.prompt(_prompt_message(message), **options)
     except KeyboardInterrupt:
         console.print(Text("\nInput cancelled.", style="warning"))
         return ""
@@ -125,4 +187,11 @@ def parse_command(value: str):
 
 
 def command_help() -> str:
-    return "/help  /theme [name]  /mode [build|plan|explore|review]  /status  /clear  /exit"
+    return (
+        "/help      show this command list\n"
+        "/theme     list themes, or switch with /theme <name>\n"
+        "/mode      show mode, or switch build | plan | explore | review\n"
+        "/status    show the current session state\n"
+        "/clear     clear the terminal\n"
+        "/exit      leave HashCode"
+    )

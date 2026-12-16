@@ -55,6 +55,7 @@ from ..ui.components import (
     render_task_summary,
     render_verification,
     status,
+    symbol,
 )
 
 
@@ -207,9 +208,9 @@ def user_input(state: AgentState) -> AgentState:
     """Accept the developer's input through the terminal."""
     while True:
         try:
-            request = prompt_input("\n› ").strip()
+            request = prompt_input("\n").strip()
         except EOFError:
-            console.print("\nInput stream closed. Exiting the AI Coding Agent.")
+            console.print("\nInput closed. Exiting.", style="muted")
             state.user_request = ""
             state.execution_status = "exited"
             return state
@@ -224,7 +225,7 @@ def user_input(state: AgentState) -> AgentState:
         if command.name in {"exit", "quit", "q"}:
             state.user_request = ""
             state.execution_status = "exited"
-            console.print("Exiting the AI Coding Agent. Goodbye!")
+            console.print("Goodbye.", style="muted")
             return state
         if command.name == "help":
             console.print(command_help())
@@ -266,7 +267,7 @@ def user_input(state: AgentState) -> AgentState:
             )
 
     if request.lower() in {"exit", "quit", "q"}:
-        console.print("Exiting the AI Coding Agent. Goodbye!")
+        console.print("Goodbye.", style="muted")
         state.user_request = ""
         state.execution_status = "exited"
         return state
@@ -1021,7 +1022,7 @@ def request_approval(state: AgentState) -> AgentState:
     state.approval_receipts = []
 
     if state.proposed_changes:
-        console.print("\nSOLUTION PROPOSAL:")
+        console.print(f"\n{symbol('mark')} Solution", style="primary")
         console.print(state.proposed_changes)
 
     if not operations:
@@ -1055,7 +1056,7 @@ def request_approval(state: AgentState) -> AgentState:
             console.print("\nThe model proposed no file changes. Task stopped safely.")
         return state
 
-    console.print("\nSTRUCTURED FILE OPERATIONS:")
+    console.print(f"\n{symbol('mark')} File operations", style="primary")
     policy = _policy(state)
     project_dir = state.project_directory or str(Path.cwd())
     approved: list[dict[str, Any]] = []
@@ -1070,8 +1071,7 @@ def request_approval(state: AgentState) -> AgentState:
         spec = REGISTRY.by_operation(op)
         if spec is None:
             console.print(
-                f"\n[{index}] Stage: {stage} — DENIED: unsupported operation "
-                f"'{op}'. Skipping."
+                f"\n  {symbol('error')} {stage}  ·  unsupported operation '{op}'  (skipped)"
             )
             emit_event(
                 "permission_decision",
@@ -1088,7 +1088,7 @@ def request_approval(state: AgentState) -> AgentState:
         validation_errors = validate_tool_arguments(spec, arguments)
         if validation_errors:
             console.print(
-                f"\n[{index}] Stage: {stage} — INVALID arguments for {op}: "
+                f"\n  {symbol('error')} {stage}  ·  invalid arguments for {op}: "
                 + "; ".join(validation_errors)
             )
             emit_event(
@@ -1127,8 +1127,8 @@ def request_approval(state: AgentState) -> AgentState:
 
         if permission.decision == DENY:
             console.print(
-                f"\n[{index}] Stage: {stage} — DENIED by permission policy "
-                f"(mode={policy.mode}): {permission.reason} Skipping."
+                f"\n  {symbol('error')} {stage}  ·  denied by permission policy "
+                f"(mode={policy.mode})  ·  {permission.reason}"
             )
             append_task_summary(
                 state,
@@ -1143,7 +1143,7 @@ def request_approval(state: AgentState) -> AgentState:
         if op in {"DELETE_FILE", "DELETE_PATH"}:
             preview = edit_ops.preview_delete(path, base=project_dir)
             if not preview.get("success"):
-                console.print(f"\n[{index}] Stage: {stage}")
+                console.print(f"\n  {symbol('rail')} {index}  {stage}")
                 console.print(
                     f"    Deletion preview unavailable: {preview.get('error')}"
                 )
@@ -1206,8 +1206,8 @@ def request_approval(state: AgentState) -> AgentState:
                 emit_event("approval_denied", operation=op, stage=stage, path=path)
         elif permission.decision == ALLOW:
             console.print(
-                f"\n[{index}] Stage: {stage} — allowed by permission policy "
-                f"({permission.rule})."
+                f"\n  {symbol('success')} {stage}  ·  allowed by permission policy "
+                f"({permission.rule})"
             )
             approved.append(operation)
             receipts.append(_approval_receipt(spec.name, arguments, ALLOW, "policy"))
@@ -1930,7 +1930,7 @@ def prepare_next_task(state: AgentState) -> AgentState:
         state,
         f"Completed previous sub-task; starting next sub-task: {next_task}",
     )
-    console.print(f"\nStarting next sub-task: {next_task}")
+    console.print(f"\n{symbol('mark')} Next task  ·  {next_task}", style="primary")
     return state
 
 

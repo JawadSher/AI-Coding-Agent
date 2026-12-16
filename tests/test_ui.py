@@ -27,28 +27,35 @@ from coding_agent.ui.console import make_console
 from coding_agent.ui.prompts import parse_command, prompt_input
 from coding_agent.ui.theme import THEMES
 from coding_agent.ui.theme_manager import ThemeManager, config_path
-from coding_agent.ui.logo import load_logo
+from coding_agent.ui.logo import load_logo, render_wordmark
 
 
 class ThemeTests(unittest.TestCase):
     def test_default_and_all_registered_themes(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = ThemeManager(Path(directory) / "settings.json")
-            self.assertEqual(manager.name, "monochrome")
+            self.assertEqual(manager.name, "opencode")
             self.assertEqual(
                 set(THEMES),
-                {"monochrome", "tokyo-night", "catppuccin-mocha", "dracula", "nord"},
+                {
+                    "opencode",
+                    "monochrome",
+                    "tokyo-night",
+                    "catppuccin-mocha",
+                    "dracula",
+                    "nord",
+                },
             )
             for name in THEMES:
                 self.assertTrue(manager.select(name, persist=False))
                 self.assertEqual(manager.name, name)
 
-    def test_invalid_theme_falls_back_to_monochrome(self):
+    def test_invalid_theme_falls_back_to_default(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             path.write_text('{"theme":"made-up"}', encoding="utf-8")
             manager = ThemeManager(path)
-            self.assertEqual(manager.name, "monochrome")
+            self.assertEqual(manager.name, "opencode")
             self.assertFalse(manager.select("made-up"))
 
     def test_theme_persistence_and_unrelated_config_preservation(self):
@@ -126,11 +133,14 @@ class PromptTests(unittest.TestCase):
             result = prompt_input("prompt> ")
 
         self.assertEqual(result, "Hi what you can do for me")
-        self.assertEqual(session.args[0], [("class:prompt", "prompt> ")])
+        prompt_text = "".join(text for _style, text in session.args[0])
+        self.assertIn("┃", prompt_text)
+        self.assertIn("prompt>", prompt_text)
         self.assertFalse(session.kwargs["multiline"])
         toolbar = "".join(text for _style, text in session.kwargs["bottom_toolbar"])
-        self.assertIn("Ctrl+Enter", toolbar)
-        self.assertIn("Enter send", toolbar)
+        self.assertIn("ctrl+enter", toolbar)
+        self.assertIn("enter send", toolbar)
+        self.assertEqual(session.kwargs["placeholder"], None)
         binding = session.kwargs["key_bindings"].get_bindings_for_keys(
             (prompts.Keys.ControlJ,)
         )[0]
@@ -138,6 +148,24 @@ class PromptTests(unittest.TestCase):
         buffer.insert_text = lambda text: setattr(buffer, "text", text)
         binding.handler(SimpleNamespace(current_buffer=buffer))
         self.assertEqual(buffer.text, "\n")
+
+    def test_main_composer_frame_and_slash_completion(self):
+        from prompt_toolkit.document import Document
+
+        from coding_agent.ui import prompts
+
+        frame = "".join(text for _style, text in prompts._prompt_message(""))
+        self.assertIn("┃", frame)
+        self.assertIn("Build", frame)
+        self.assertIn("Ask anything", prompts._prompt_placeholder(""))
+
+        completions = [
+            completion.text
+            for completion in prompts._SlashCommandCompleter().get_completions(
+                Document("/th"), None
+            )
+        ]
+        self.assertEqual(completions, ["/theme"])
 
     def test_prompt_toolkit_submits_multiline_text_after_control_enter(self):
         from coding_agent.ui import prompts
@@ -186,14 +214,23 @@ class RenderTests(unittest.TestCase):
             render_header("D:/HashCode", "build")
         rendered = output.getvalue()
         for expected in (
-            "#hashcode",
-            "AI CODING AGENT",
-            "BUILD",
+            "hashcode",
+            "build",
             "HashCode",
             "/exit",
             "/help",
         ):
             self.assertIn(expected, rendered)
+
+    def test_terminal_wordmark_uses_brand_glyphs(self) -> None:
+        mark = render_wordmark()
+        rows = mark.plain.splitlines()
+        self.assertEqual(len(rows), 3)
+        self.assertTrue(all(set(row) <= set("▀ ") for row in rows))
+        self.assertLessEqual(max(len(row) for row in rows), 50)
+        foregrounds = {span.style.split(" on ")[0] for span in mark.spans}
+        self.assertIn("#747474", foregrounds)
+        self.assertIn("#ffffff", foregrounds)
 
     def test_terminal_logo_scales_to_requested_width(self) -> None:
         logo = load_logo(32)

@@ -1,12 +1,23 @@
 [project]
-name = "coding-agent"
+name = "hashcode-cli"
 version = "0.1.0"
-description = "AI Coding Agent using Python, LangGraph & Groq - analyzes codebases, identifies bugs, and suggests fixes"
+description = "HashCode - a terminal-first AI coding agent powered by Python, LangGraph, Groq, and Tavily"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
 authors = [
     { name = "JawadSher", email = "dev.jawadsher@gmail.com" }
 ]
-requires-python = ">=3.14"
+keywords = ["ai", "coding-agent", "cli", "langgraph", "groq", "windows"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Code Generators",
+]
 dependencies = [
     "groq>=1.7.0",
     "langgraph>=1.3.3",
@@ -18,7 +29,17 @@ dependencies = [
 ]
 
 [project.scripts]
+hashcode = "coding_agent.cli:main"
 coding-agent = "coding_agent.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/JawadSher/HashCode"
+Repository = "https://github.com/JawadSher/HashCode"
+Issues = "https://github.com/JawadSher/HashCode/issues"
+
+[tool.uv.build-backend]
+module-name = "coding_agent"
+module-root = "src"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

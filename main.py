@@ -13,4 +13,4 @@ if str(src_directory) not in sys.path:
 from coding_agent.cli import main
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -1,24 +1,20 @@
 """Theme selection and JSON preference persistence."""
 
 import json
-import os
 from pathlib import Path
-from .theme import THEMES
+
+from ..paths import user_json_config_file
+from .theme import DEFAULT_THEME, THEMES
 
 
 def config_path() -> Path:
-    if os.getenv("APPDATA"):
-        base = Path(os.environ["APPDATA"])
-    else:
-        xdg_base = os.getenv("XDG_CONFIG_HOME")
-        base = Path(xdg_base) if xdg_base else Path.home() / ".config"
-    return base / "hashcode" / "config.json"
+    return user_json_config_file()
 
 
 class ThemeManager:
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else config_path()
-        self.name = "monochrome"
+        self.name = DEFAULT_THEME
         self.load()
 
     @property
@@ -29,9 +25,9 @@ class ThemeManager:
         try:
             value = json.loads(self.path.read_text(encoding="utf-8")).get("theme")
         except OSError, ValueError, AttributeError:
-            value = "monochrome"
+            value = DEFAULT_THEME
         self.name = (
-            value if isinstance(value, str) and value in THEMES else "monochrome"
+            value if isinstance(value, str) and value in THEMES else DEFAULT_THEME
         )
         return self.name
 

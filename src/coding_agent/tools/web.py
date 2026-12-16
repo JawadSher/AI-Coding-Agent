@@ -15,7 +15,13 @@ def tavily_search(query: str, max_results: int = 5) -> dict[str, Any]:
     Returns a dict with 'results' (list of {title, url, content}) and 'error'.
     """
     if not TAVILY_API_KEY:
-        return {"error": "TAVILY_API_KEY is not configured. Set it in your .env file.", "results": []}
+        return {
+            "error": (
+                "TAVILY_API_KEY is not configured. Run 'hashcode setup' "
+                "or set it in your .env file."
+            ),
+            "results": [],
+        }
 
     try:
         client = TavilyClient(api_key=TAVILY_API_KEY)

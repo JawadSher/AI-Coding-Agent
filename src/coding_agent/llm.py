@@ -120,7 +120,8 @@ class LLMClient:
             api_key = GROQ_API_KEY
         if not api_key:
             raise ValueError(
-                "GROQ_API_KEY is not configured. Set it in your .env file."
+                "GROQ_API_KEY is not configured. Run 'hashcode setup' "
+                "or set it in your .env file."
             )
         self._client = Groq(api_key=api_key)
         self.model = model

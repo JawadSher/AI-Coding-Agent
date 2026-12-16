@@ -31,9 +31,28 @@ _TOKENS = {
     "diff.remove": "white",
 }
 THEMES = {
-    "monochrome": ThemeDefinition(
-        "monochrome", "Restrained grayscale, the default theme.", _TOKENS
+    "opencode": ThemeDefinition(
+        "opencode",
+        "Warm dark palette with orange and violet accents, the default theme.",
+        {
+            **_TOKENS,
+            "primary": "bold #eeeeee",
+            "secondary": "#b0b0b0",
+            "muted": "#808080",
+            "success": "bold #7fd88f",
+            "warning": "#f5a742",
+            "error": "#ef6c6c",
+            "info": "#7699fe",
+            "border": "#484848",
+            "user_input": "bold #eeeeee",
+            "assistant": "#eeeeee",
+            "tool": "#fab283",
+            "permission": "bold #f5a742",
+            "diff.add": "#4fd6be",
+            "diff.remove": "#c53b53",
+        },
     ),
+    "monochrome": ThemeDefinition("monochrome", "Restrained grayscale.", _TOKENS),
     "tokyo-night": ThemeDefinition(
         "tokyo-night",
         "Cool blue and violet accents.",
@@ -119,3 +138,5 @@ THEMES = {
         },
     ),
 }
+
+DEFAULT_THEME = "opencode"
