@@ -111,12 +111,11 @@ def _metadata_line(width: int):
     provider = "  Groq"
     permission = str(PERMISSION_MODE or "").strip().lower()
     separator = "  ·  "
-    prefix_width = 1 + 1 + len(mode_label) + len(separator)
+    prefix_width = 3 + len(mode_label) + len(separator)
 
     def build(model_text: str, show_provider: bool, show_permission: bool):
         fragments = [
-            ("class:composer-rail", "┃"),
-            ("class:composer-fill", " "),
+            ("class:composer-fill", "   "),
             ("class:composer-mode", mode_label),
             ("class:composer-separator", separator),
             ("class:composer-model", model_text),
@@ -150,12 +149,11 @@ def _metadata_line(width: int):
         available = max(0, width - 2)
         if available > 0:
             fragments = [
-                ("class:composer-rail", "┃"),
-                ("class:composer-fill", " "),
+                ("class:composer-fill", "   "),
                 ("class:composer-mode", mode_label[:available]),
             ]
         elif width > 0:
-            fragments = [("class:composer-rail", "┃"[:width])]
+            fragments = [("class:composer-fill", " " * width)]
         else:
             fragments = []
 
@@ -171,17 +169,17 @@ def _footer_line(width: int):
     full = [
         ("class:composer-key", "shift+tab"),
         ("class:composer-hint", " agents"),
-        ("class:composer-hint", "    "),
+        ("class:composer-hint", "  "),
         ("class:composer-key", "ctrl+p"),
         ("class:composer-hint", " commands"),
-        ("class:composer-hint", "    "),
+        ("class:composer-hint", "  "),
         ("class:composer-key", "shift+enter"),
         ("class:composer-hint", " newline"),
     ]
     medium = [
         ("class:composer-key", "shift+tab"),
         ("class:composer-hint", " agents"),
-        ("class:composer-hint", "    "),
+        ("class:composer-hint", "  "),
         ("class:composer-key", "ctrl+p"),
         ("class:composer-hint", " commands"),
     ]
@@ -221,7 +219,7 @@ def _footer_line(width: int):
 def _prompt_toolbar():
     """Build the composer metadata row and its right-aligned footer."""
     width = _composer_width()
-    return _metadata_line(width) + [("", "\n")] + _footer_line(width)
+    return _metadata_line(max(1, width - 2)) + [("", "\n")] + _footer_line(width)
 
 
 def _terminal_width() -> int:
@@ -270,6 +268,30 @@ if Margin is not None:
                 ("", "\n"),
             ] * max(1, height)
 
+    class _ComposerRail(Margin):
+        """Paint one continuous blue rail beside the complete composer panel."""
+
+        def get_width(self, get_ui_content) -> int:
+            return 1
+
+        def create_margin(self, window_render_info, width: int, height: int):
+            return [
+                ("class:composer-rail", "▌" * width),
+                ("", "\n"),
+            ] * max(1, height)
+
+    class _ComposerPadding(Margin):
+        """Reserve one panel-colored cell on the inner right edge."""
+
+        def get_width(self, get_ui_content) -> int:
+            return 1
+
+        def create_margin(self, window_render_info, width: int, height: int):
+            return [
+                ("class:composer-padding", " " * width),
+                ("", "\n"),
+            ] * max(1, height)
+
 def _replace_layout_item(container, target, replacement) -> bool:
     """Replace a layout child while preserving its conditional containers."""
     if container is target:
@@ -312,7 +334,9 @@ def _install_composer_layout() -> None:
     ):
         toolbar_rows = [
             Window(
-                FormattedTextControl(lambda: _metadata_line(_composer_width())),
+                FormattedTextControl(
+                    lambda: _metadata_line(max(1, _composer_width() - 2))
+                ),
                 style="class:composer-panel",
                 height=Dimension.exact(1),
             ),
@@ -349,10 +373,11 @@ def _prompt_style():
             "prompt.input": "bg:#202020 bold #F5F5F5",
             "composer-panel": "noreverse bg:#202020 #F5F5F5",
             "composer-toolbar": "noreverse #F5F5F5",
+            "composer-padding": "noreverse bg:#202020",
             "composer-gap": "noreverse",
             "placeholder": "bg:#202020 #858585",
             "composer-fill": "bg:#202020 #F5F5F5",
-            "composer-rail": "bg:#202020 #568BFF bold",
+            "composer-rail": "noreverse #568BFF bg:#202020",
             "composer-mode": "bg:#202020 #568BFF bold",
             "composer-model": "bg:#202020 #F5F5F5",
             "composer-provider": "bg:#202020 #858585",
@@ -385,21 +410,18 @@ def _prompt_message(message: str, kind: str = "input"):
     if label and label not in _EMPTY_LABELS:
         return [("class:composer-rail", "┃"), ("class:prompt", f" {label} ")]
     return [
-        ("class:composer-rail", "┃"),
-        ("class:prompt.input", " "),
+        ("", "\n"),
+        ("class:prompt.input", "   "),
     ]
 
 
 def _prompt_continuation(width, line_number, is_soft_wrap):
-    return [
-        ("class:composer-rail", "┃"),
-        ("class:prompt.input", " " * max(1, width - 1)),
-    ]
+    return [("class:prompt.input", "   ")]
 
 
 def _prompt_placeholder(message: str):
     if message.strip() in _EMPTY_LABELS:
-        available = max(0, _composer_width() - 2)
+        available = max(0, _composer_width() - 5)
         for candidate in (
             "Ask anything...  ( /help for commands )",
             "Ask anything...",
@@ -529,6 +551,8 @@ def _apply_session_layout(*, composer: bool = True) -> None:
     _install_composer_layout()
     left_margin = _ComposerGutter("left") if Margin is not None else None
     right_margin = _ComposerGutter("right") if Margin is not None else None
+    rail_margin = _ComposerRail() if Margin is not None else None
+    padding_margin = _ComposerPadding() if Margin is not None else None
     for window in _session.layout.find_all_windows():
         control = window.content
         is_input = getattr(control, "buffer", None) is _session.default_buffer
@@ -554,12 +578,16 @@ def _apply_session_layout(*, composer: bool = True) -> None:
             if Dimension is not None:
                 window.height = Dimension(min=COMPOSER_INPUT_ROWS)
             if left_margin is not None and right_margin is not None:
-                window.left_margins = [left_margin]
-                window.right_margins = [right_margin]
+                window.left_margins = [left_margin, rail_margin]
+                window.right_margins = [padding_margin, right_margin]
         elif composer and (toolbar_part or is_toolbar):
             if left_margin is not None and right_margin is not None:
-                window.left_margins = [left_margin]
-                window.right_margins = [right_margin]
+                if toolbar_part == "metadata":
+                    window.left_margins = [left_margin, rail_margin]
+                    window.right_margins = [padding_margin, right_margin]
+                else:
+                    window.left_margins = [left_margin]
+                    window.right_margins = [right_margin]
         else:
             # Inline approval prompts stay flush with the conversation column.
             window.left_margins = []
