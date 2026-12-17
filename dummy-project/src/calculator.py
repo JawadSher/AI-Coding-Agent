@@ -1,11 +1,11 @@
 def add(a, b):
     """Return the sum of *a* and *b*."""
-    return a + b  # corrected implementation
+    return a + b
 
 
 def multiply(a, b):
     """Return the product of *a* and *b*."""
-    return a * b  # corrected implementation
+    return a * b
 
 
 def divide(a, b):
@@ -16,7 +16,7 @@ def divide(a, b):
     """
     if b == 0:
         raise ValueError("Division by zero is not allowed.")
-    return a / b  # corrected implementation (true division)
+    return a / b
 
 
 if __name__ == "__main__":

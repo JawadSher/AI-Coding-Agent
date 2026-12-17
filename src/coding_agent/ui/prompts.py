@@ -22,7 +22,7 @@ try:
     from prompt_toolkit.cursor_shapes import CursorShape
     from prompt_toolkit.filters import Condition, to_filter
     from prompt_toolkit.history import FileHistory
-    from prompt_toolkit.key_binding import KeyBindings
+    from prompt_toolkit.key_binding import KeyBindings, KeyPress
     from prompt_toolkit.keys import Keys
     from prompt_toolkit.layout import Dimension, HSplit, Window
     from prompt_toolkit.layout.controls import FormattedTextControl
@@ -36,6 +36,47 @@ except ImportError:  # pragma: no cover
     to_filter = None
     Margin = None
     Completer = Completion = None
+
+_Win32Input = _Win32ConsoleInputReader = None
+if sys.platform == "win32" and PromptSession is not None:
+    try:
+        from prompt_toolkit.input.win32 import (
+            ConsoleInputReader as _Win32ConsoleInputReader,
+            Win32Input as _Win32Input,
+        )
+    except ImportError:  # pragma: no cover
+        _Win32Input = _Win32ConsoleInputReader = None
+
+if _Win32Input is not None:
+
+    class _ShiftEnterConsoleInputReader(_Win32ConsoleInputReader):
+        """Keep the Shift modifier for Enter in Windows console input."""
+
+        def _event_to_key_presses(self, event):
+            if (
+                event.VirtualKeyCode == 13
+                and event.ControlKeyState & self.SHIFT_PRESSED
+            ):
+                return [KeyPress(Keys.ControlJ, "\n")]
+            return super()._event_to_key_presses(event)
+
+    class _ShiftEnterWin32Input(_Win32Input):
+        """Use key events so Shift+Enter stays distinct from Enter on Windows."""
+
+        def __init__(self):
+            super().__init__()
+            previous_reader = self.console_input_reader
+            self._use_virtual_terminal_input = False
+            self.console_input_reader = _ShiftEnterConsoleInputReader()
+            close = getattr(previous_reader, "close", None)
+            if close is not None:
+                close()
+
+
+def _create_prompt_input():
+    if _Win32Input is not None:
+        return _ShiftEnterWin32Input()
+    return None
 
 _session = None
 _mode = "build"
@@ -615,6 +656,7 @@ def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
         try:
             _session = PromptSession(
                 history=history,
+                input=_create_prompt_input(),
                 style=_prompt_style(),
                 cursor=(
                     CursorShape.BLINKING_BLOCK if CursorShape is not None else None
