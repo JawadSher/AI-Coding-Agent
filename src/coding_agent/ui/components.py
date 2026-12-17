@@ -132,7 +132,7 @@ def render_header(project: str, mode: str, *, centered: bool = False) -> None:
     if centered and console.is_terminal:
         # Reserve room for the branding, composer, and footer on the welcome view.
         logo_rows = wordmark_height() if full_logo else 1
-        composer_rows = COMPOSER_INPUT_ROWS + 3  # input, metadata, gap, footer
+        composer_rows = COMPOSER_INPUT_ROWS + 4  # input, metadata, panel pad, gap, footer
         total_rows = logo_rows + 1 + 1 + 1 + composer_rows
         top_padding = max(0, (console.height - total_rows) // 2)
         if top_padding:
@@ -169,7 +169,7 @@ def position_composer_at_bottom() -> None:
         return
     # The active composer occupies the input rows plus the metadata row and
     # the shortcut footer. Keep the block anchored to the bottom.
-    composer_rows = COMPOSER_INPUT_ROWS + 3
+    composer_rows = COMPOSER_INPUT_ROWS + 4
     row = max(1, console.height - composer_rows + 1)
     console.file.write(f"\x1b[{row};1H")
     console.file.flush()

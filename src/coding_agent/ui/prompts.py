@@ -342,6 +342,10 @@ def _install_composer_layout() -> None:
             ),
             Window(
                 height=Dimension.exact(1),
+                style="class:composer-panel",
+            ),
+            Window(
+                height=Dimension.exact(1),
                 style="class:composer-gap",
             ),
             Window(
@@ -350,7 +354,8 @@ def _install_composer_layout() -> None:
                 height=Dimension.exact(1),
             ),
         ]
-        for row, part in zip(toolbar_rows, ("metadata", "gap", "footer")):
+        parts = ("metadata", "panel-bottom-padding", "gap", "footer")
+        for row, part in zip(toolbar_rows, parts):
             row._hashcode_toolbar_part = part
         wrapper = HSplit(toolbar_rows)
         if _replace_layout_item(_session.layout.container, toolbar_window, wrapper):
@@ -563,7 +568,7 @@ def _apply_session_layout(*, composer: bool = True) -> None:
         )
         if not (is_input or toolbar_part or is_toolbar):
             continue
-        if is_input or toolbar_part == "metadata":
+        if is_input or toolbar_part in {"metadata", "panel-bottom-padding"}:
             window.style = "class:composer-panel"
         elif toolbar_part == "gap":
             window.style = "class:composer-gap"
@@ -582,7 +587,7 @@ def _apply_session_layout(*, composer: bool = True) -> None:
                 window.right_margins = [padding_margin, right_margin]
         elif composer and (toolbar_part or is_toolbar):
             if left_margin is not None and right_margin is not None:
-                if toolbar_part == "metadata":
+                if toolbar_part in {"metadata", "panel-bottom-padding"}:
                     window.left_margins = [left_margin, rail_margin]
                     window.right_margins = [padding_margin, right_margin]
                 else:
