@@ -13,11 +13,21 @@ from pathlib import Path
 from rich.text import Text
 
 from .console import console
-from .logo import render_wordmark, supports_logo
+from .logo import (
+    render_wordmark,
+    supports_logo,
+    wordmark_height,
+    wordmark_layout,
+    wordmark_width,
+)
 from .markdown import style_markdown
 from .theme_manager import theme_manager
 
 _startup_screen = False
+
+# Give the empty composer room for a short prompt while allowing it to grow with
+# additional lines.
+COMPOSER_INPUT_ROWS = 3
 
 _UNICODE_SYMBOLS = {
     "rail": "┃",
@@ -59,30 +69,88 @@ def symbol(name: str) -> str:
     return glyph(_UNICODE_SYMBOLS[name], _ASCII_SYMBOLS[name])
 
 
+def _compact_brand() -> Text:
+    brand = Text()
+    brand.append("#", style="#747474 bold")
+    brand.append(" hashcode", style="#ffffff bold")
+    if len(brand.plain) <= console.width:
+        return brand
+    return Text("hashcode", style="#ffffff bold")
+
+
+def _compact_identity(mode: str, project: str) -> Text:
+    """Fit the compact mode/project line on narrow terminals without wrapping."""
+    mode_text = str(mode)
+    project_text = str(project)
+    full = Text(mode_text, style="secondary")
+    full.append("  ·  ", style="muted")
+    full.append(project_text, style="primary")
+    if len(full.plain) <= console.width:
+        return full
+    if len(project_text) <= console.width:
+        return Text(project_text, style="primary")
+    if len(mode_text) <= console.width:
+        return Text(mode_text, style="secondary")
+    return Text()
+
+
+def _welcome_subtitle(mode: str, project: str, left_pad: int) -> Text:
+    """Place mode and project names under their matching logo portions."""
+    hash_width, gap, code_width = wordmark_layout()
+    mode_text = " ".join(str(mode).split()) or "build"
+    project_text = " ".join(str(project).split()) or "HashCode"
+    if len(project_text) > code_width:
+        project_text = project_text[: code_width - 1] + "…"
+    mode_start = max(0, (hash_width - len(mode_text)) // 2)
+    code_start = hash_width + gap
+    project_start = code_start + max(0, (code_width - len(project_text)) // 2)
+    line = Text()
+    line.append(" " * (left_pad + mode_start))
+    line.append(mode_text, style="secondary")
+    gap_width = project_start - (mode_start + len(mode_text))
+    if gap_width > 0:
+        line.append(" " * gap_width)
+    line.append(project_text, style="primary")
+    return line
+
+
+def _welcome_hint() -> str:
+    """Return the welcome screen subtitle."""
+    return "What are we building today?"
+
+
 def render_header(project: str, mode: str, *, centered: bool = False) -> None:
     """Show the compact wordmark and session identity above the prompt."""
     global _startup_screen
-    if centered and console.is_terminal:
-        # Reserve room for the header, composer, and footer on the welcome view.
-        console.print("\n" * max(0, (console.height - 9) // 2), end="")
-        _startup_screen = True
     encoding = getattr(console.file, "encoding", None)
-    if console.is_terminal and console.color_system and supports_logo(encoding):
-        console.print(render_wordmark(), justify="center")
-    else:
-        console.print(Text("hashcode", style="primary"), justify="center")
+    full_logo = (
+        console.is_terminal
+        and bool(console.color_system)
+        and supports_logo(encoding)
+        and console.width >= wordmark_width() + 2
+    )
+    if centered and console.is_terminal:
+        # Reserve room for the branding, composer, and footer on the welcome view.
+        logo_rows = wordmark_height() if full_logo else 1
+        composer_rows = COMPOSER_INPUT_ROWS + 3  # input, metadata, gap, footer
+        total_rows = logo_rows + 1 + 1 + 1 + composer_rows
+        top_padding = max(0, (console.height - total_rows) // 2)
+        if top_padding:
+            console.print("\n" * top_padding, end="")
+        _startup_screen = True
 
     project_name = Path(project).name or project
-    identity = Text(mode, style="primary")
-    identity.append("  ·  ", style="muted")
-    identity.append(project_name, style="secondary")
-    console.print(identity, justify="center")
-    console.print(
-        Text("/help commands  ·  /exit to leave", style="muted"), justify="center"
-    )
+    if full_logo:
+        logo_left = max(0, (console.width - wordmark_width()) // 2)
+        console.print(render_wordmark(), justify="center")
+        # console.print(_welcome_subtitle(mode, project_name, logo_left))
+        console.print()
+    else:
+        console.print(_compact_brand(), justify="center")
+        console.print(_compact_identity(mode, project_name), justify="center")
+    console.print(Text(_welcome_hint(), style="muted"), justify="center")
     console.print()
     if centered and console.is_terminal:
-        console.file.write(" ")
         console.file.flush()
 
 
@@ -99,10 +167,11 @@ def position_composer_at_bottom() -> None:
     """Anchor follow-up prompts near the bottom of an interactive terminal."""
     if _startup_screen or not console.is_terminal:
         return
-    # The active composer occupies three rows: the input line, the metadata
-    # row, and the shortcut footer. Keep the block anchored to the bottom.
-    row = max(1, console.height - 2)
-    console.file.write(f"\x1b[{row};2H")
+    # The active composer occupies the input rows plus the metadata row and
+    # the shortcut footer. Keep the block anchored to the bottom.
+    composer_rows = COMPOSER_INPUT_ROWS + 3
+    row = max(1, console.height - composer_rows + 1)
+    console.file.write(f"\x1b[{row};1H")
     console.file.flush()
 
 
@@ -154,9 +223,7 @@ def render_approval(request) -> None:
     )
 
     rows: list[Text] = []
-    rows.append(
-        Text(f"{symbol('warning')}  Permission required", style="permission")
-    )
+    rows.append(Text(f"{symbol('warning')}  Permission required", style="permission"))
     rows.append(Text(""))
     rows.append(
         Text(
@@ -191,9 +258,7 @@ def render_approval(request) -> None:
     choices = "yes / always / no"
     if deleting:
         choices = "DELETE / no"
-    rows.append(
-        Text(f"Allow this action?  {choices}", style="accent")
-    )
+    rows.append(Text(f"Allow this action?  {choices}", style="accent"))
 
     console.print()
     console.print(_frame(*rows))
@@ -389,10 +454,10 @@ def render_user_message(message: str) -> None:
     for index, line in enumerate(lines):
         if index:
             block.append("\n")
-        block.append(" ", style="on #1a1a1a")
-        block.append(f"{rail} ", style="#58a6ff bold on #1a1a1a")
-        block.append(line, style="bold #eeeeee on #1a1a1a")
-        block.append(" " * max(0, inner_width - 2 - len(line)), style="on #1a1a1a")
+        block.append(" ", style="on #202020")
+        block.append(f"{rail} ", style="#568BFF bold on #202020")
+        block.append(line, style="bold #F5F5F5 on #202020")
+        block.append(" " * max(0, inner_width - 2 - len(line)), style="on #202020")
     console.print(block)
     console.print()
 
@@ -405,9 +470,9 @@ def render_tool_activity(entries: list[dict[str, str]]) -> None:
     _last_activity = [dict(entry) for entry in entries]
     groups: dict[str, int] = {}
     for entry in entries:
-        groups[entry.get("group", "other")] = groups.get(
-            entry.get("group", "other"), 0
-        ) + 1
+        groups[entry.get("group", "other")] = (
+            groups.get(entry.get("group", "other"), 0) + 1
+        )
     summary = [f"+{len(entries)} calls"]
     labels = {
         "reads": ("read", "reads"),

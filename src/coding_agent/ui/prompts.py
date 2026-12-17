@@ -12,20 +12,29 @@ from dataclasses import dataclass
 from rich.text import Text
 
 from .console import console
+from .components import COMPOSER_INPUT_ROWS
 from ..config import GROQ_MODEL, PERMISSION_MODE
 from .theme_manager import theme_manager
 
 try:
     from prompt_toolkit import PromptSession
     from prompt_toolkit.completion import Completer, Completion
-    from prompt_toolkit.filters import Condition
+    from prompt_toolkit.cursor_shapes import CursorShape
+    from prompt_toolkit.filters import Condition, to_filter
     from prompt_toolkit.history import FileHistory
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.keys import Keys
-    from prompt_toolkit.layout import Dimension
+    from prompt_toolkit.layout import Dimension, HSplit, Window
+    from prompt_toolkit.layout.controls import FormattedTextControl
+    from prompt_toolkit.layout.margins import Margin
     from prompt_toolkit.styles import Style
 except ImportError:  # pragma: no cover
-    PromptSession = FileHistory = KeyBindings = Keys = Dimension = Style = Condition = None
+    PromptSession = FileHistory = KeyBindings = Keys = Style = Condition = None
+    CursorShape = None
+    Dimension = None
+    HSplit = Window = FormattedTextControl = None
+    to_filter = None
+    Margin = None
     Completer = Completion = None
 
 _session = None
@@ -74,67 +83,254 @@ class _SlashCommandCompleter(Completer):  # type: ignore[misc]
                 )
 
 
-def _prompt_toolbar():
-    """Build the composer metadata row and its right-aligned footer."""
-    width = _composer_width()
-    rail = [("class:composer-rail", "┃")]
+# Keep the composer compact on wide terminals while staying responsive on
+# smaller ones. Roughly matches the ~860px reference cap in terminal cells.
+_MAX_COMPOSER_WIDTH = 100
+_COMPOSER_WIDTH_RATIO = 0.94
 
-    provider = " Groq"
-    permission = PERMISSION_MODE.lower()
-    effort = ""
-    try:
-        from ..config import GROQ_MODEL as _model
-        model = _model
-    except Exception:  # pragma: no cover - config always available
-        model = ""
-    fixed_width = len(_mode.capitalize()) + len(provider) + len(permission) + 12
-    model_limit = max(8, width - fixed_width)
-    if len(model) > model_limit:
-        model = model[: max(1, model_limit - 1)] + "…"
 
-    metadata = rail + [
-        ("class:composer-fill", " "),
-        ("class:composer-mode", _mode.capitalize()),
-        ("class:composer-separator", "  ·  "),
-        ("class:composer-model", model),
-        ("class:composer-provider", provider),
-        ("class:composer-separator", "  ·  "),
-        ("class:composer-permission", permission),
-    ]
-    if effort:
-        metadata.append(("class:composer-separator", "  ·  "))
-        metadata.append(("class:composer-permission", effort))
+def _clip_fragments(fragments, width: int):
+    """Trim styled fragments so their combined text never exceeds ``width``."""
+    clipped = []
+    remaining = max(0, width)
+    for style, text in fragments:
+        if remaining <= 0:
+            break
+        if len(text) > remaining:
+            text = text[:remaining]
+        if text:
+            clipped.append((style, text))
+            remaining -= len(text)
+    return clipped
 
-    metadata_width = sum(len(fragment) for _style, fragment in metadata)
-    metadata.extend(
-        [("class:composer-fill", " " * max(0, width - metadata_width)), ("", "\n")]
-    )
 
-    hints = [
+def _metadata_line(width: int):
+    """Build the model/agent row shown inside the bottom of the composer."""
+    mode_label = str(_mode).capitalize()
+    model = str(GROQ_MODEL or "")
+    provider = "  Groq"
+    permission = str(PERMISSION_MODE or "").strip().lower()
+    separator = "  ·  "
+    prefix_width = 1 + 1 + len(mode_label) + len(separator)
+
+    def build(model_text: str, show_provider: bool, show_permission: bool):
+        fragments = [
+            ("class:composer-rail", "┃"),
+            ("class:composer-fill", " "),
+            ("class:composer-mode", mode_label),
+            ("class:composer-separator", separator),
+            ("class:composer-model", model_text),
+        ]
+        if show_provider:
+            fragments.append(("class:composer-provider", provider))
+        if show_permission and permission:
+            fragments.append(("class:composer-separator", separator))
+            fragments.append(("class:composer-permission", permission))
+        return fragments
+
+    fragments = None
+    for show_provider, show_permission in (
+        (False, False),
+        (False, False),
+        (False, False),
+    ):
+        if show_permission and not permission:
+            continue
+        tail_width = (len(provider) if show_provider else 0) + (
+            len(separator) + len(permission) if show_permission else 0
+        )
+        model_limit = width - prefix_width - tail_width
+        if model_limit >= 4:
+            model_text = model
+            if len(model_text) > model_limit:
+                model_text = model_text[: model_limit - 1] + "…"
+            fragments = build(model_text, show_provider, show_permission)
+            break
+    if fragments is None:
+        available = max(0, width - 2)
+        if available > 0:
+            fragments = [
+                ("class:composer-rail", "┃"),
+                ("class:composer-fill", " "),
+                ("class:composer-mode", mode_label[:available]),
+            ]
+        elif width > 0:
+            fragments = [("class:composer-rail", "┃"[:width])]
+        else:
+            fragments = []
+
+    fragments = _clip_fragments(fragments, width)
+    used = sum(len(text) for _style, text in fragments)
+    if used < width:
+        fragments.append(("class:composer-fill", " " * (width - used)))
+    return fragments
+
+
+def _footer_line(width: int):
+    """Build the right-aligned shortcut row shown below the composer."""
+    full = [
         ("class:composer-key", "shift+tab"),
-        ("class:composer-hint", " agents   "),
+        ("class:composer-hint", " agents"),
+        ("class:composer-hint", "    "),
+        ("class:composer-key", "ctrl+p"),
+        ("class:composer-hint", " commands"),
+        ("class:composer-hint", "    "),
+        ("class:composer-key", "shift+enter"),
+        ("class:composer-hint", " newline"),
+    ]
+    medium = [
+        ("class:composer-key", "shift+tab"),
+        ("class:composer-hint", " agents"),
+        ("class:composer-hint", "    "),
         ("class:composer-key", "ctrl+p"),
         ("class:composer-hint", " commands"),
     ]
-    hints_width = sum(len(fragment) for _style, fragment in hints)
-    footer_gap = max(1, width - 1 - hints_width)
-    footer = [
-        ("class:composer-hint", "~"),
-        ("class:composer-hint", " " * footer_gap),
-        *hints,
+    compact = [
+        ("class:composer-key", "shift+tab"),
+        ("class:composer-hint", " agents"),
+        ("class:composer-hint", "  "),
+        ("class:composer-key", "ctrl+p"),
+        ("class:composer-hint", " commands"),
     ]
-    return metadata + footer
+    keys_only = [
+        ("class:composer-key", "shift+tab"),
+        ("class:composer-hint", "  "),
+        ("class:composer-key", "ctrl+p"),
+    ]
+    ctrl_only = [("class:composer-key", "ctrl+p")]
+    hints = []
+    for candidate in (full, medium, compact, keys_only, ctrl_only):
+        if width >= sum(len(text) for _style, text in candidate):
+            hints = candidate
+            break
+    hints_width = sum(len(text) for _style, text in hints)
+
+    fragments = []
+    if not hints:
+        fragments.append(("class:composer-hint", " " * width))
+    elif width >= hints_width + 2:
+        fragments.append(("class:composer-hint", "~"))
+        fragments.append(("class:composer-hint", " " * (width - 1 - hints_width)))
+        fragments.extend(hints)
+    else:
+        fragments.append(("class:composer-hint", " " * (width - hints_width)))
+        fragments.extend(hints)
+    return _clip_fragments(fragments, width)
 
 
-def _composer_width() -> int:
-    """Return the terminal width available inside the composer margins."""
+def _prompt_toolbar():
+    """Build the composer metadata row and its right-aligned footer."""
+    width = _composer_width()
+    return _metadata_line(width) + [("", "\n")] + _footer_line(width)
+
+
+def _terminal_width() -> int:
     width = console.width
     if _session is not None:
         try:
             width = _session.app.output.get_size().columns
-        except (AttributeError, OSError, RuntimeError):
+        except AttributeError, OSError, RuntimeError:
             pass
-    return max(20, width - 2)
+    try:
+        width = int(width)
+    except TypeError, ValueError:
+        width = 80
+    return max(1, width)
+
+
+def _composer_width() -> int:
+    """Return the responsive, capped width available inside the composer."""
+    width = _terminal_width()
+    if width:
+        return width
+    return max(
+        1,
+        min(int(width * _COMPOSER_WIDTH_RATIO), _MAX_COMPOSER_WIDTH, width),
+    )
+
+
+if Margin is not None:
+
+    class _ComposerGutter(Margin):
+        """Center the composer by keeping its unused columns outside the panel."""
+
+        def __init__(self, side: str) -> None:
+            self._side = side
+
+        def get_width(self, get_ui_content) -> int:
+            leftover = max(0, _terminal_width() - _composer_width())
+            left = leftover // 2
+            return left if self._side == "left" else leftover - left
+
+        def create_margin(self, window_render_info, width: int, height: int):
+            if width <= 0:
+                return []
+            return [
+                ("class:composer-gutter", " " * width),
+                ("", "\n"),
+            ] * max(1, height)
+
+def _replace_layout_item(container, target, replacement) -> bool:
+    """Replace a layout child while preserving its conditional containers."""
+    if container is target:
+        return True
+    children = getattr(container, "children", None)
+    if isinstance(children, list):
+        for index, child in enumerate(children):
+            if child is target:
+                children[index] = replacement
+                return True
+            if _replace_layout_item(child, target, replacement):
+                return True
+    content = getattr(container, "content", None)
+    if content is not None:
+        if content is target:
+            container.content = replacement
+            return True
+        if _replace_layout_item(content, target, replacement):
+            return True
+    return False
+
+
+def _install_composer_layout() -> None:
+    """Use separate layout rows for input padding, metadata, gap, and footer."""
+    if HSplit is None or Window is None or FormattedTextControl is None:
+        return
+    windows = list(_session.layout.find_all_windows())
+    toolbar_window = next(
+        (
+            window
+            for window in windows
+            if getattr(window.content, "style", None)
+            == "class:bottom-toolbar.text"
+            or window.style == "class:bottom-toolbar"
+        ),
+        None,
+    )
+    if toolbar_window is not None and not getattr(
+        toolbar_window, "_hashcode_split_toolbar", False
+    ):
+        toolbar_rows = [
+            Window(
+                FormattedTextControl(lambda: _metadata_line(_composer_width())),
+                style="class:composer-panel",
+                height=Dimension.exact(1),
+            ),
+            Window(
+                height=Dimension.exact(1),
+                style="class:composer-gap",
+            ),
+            Window(
+                FormattedTextControl(lambda: _footer_line(_composer_width())),
+                style="class:composer-toolbar",
+                height=Dimension.exact(1),
+            ),
+        ]
+        for row, part in zip(toolbar_rows, ("metadata", "gap", "footer")):
+            row._hashcode_toolbar_part = part
+        wrapper = HSplit(toolbar_rows)
+        if _replace_layout_item(_session.layout.container, toolbar_window, wrapper):
+            toolbar_window._hashcode_split_toolbar = True
 
 
 def _prompt_style():
@@ -142,31 +338,34 @@ def _prompt_style():
         {
             # Reset prompt_toolkit's default ``bottom-toolbar: reverse`` style,
             # which otherwise turns the composer panel into a light bar.
-            "bottom-toolbar": "noreverse bg:#1a1a1a #c9d1d9",
-            "bottom-toolbar.text": "noreverse bg:#1a1a1a #c9d1d9",
-            "prompt": "bg:#1a1a1a #eeeeee",
-            "prompt.mode": "bg:#1a1a1a bold #eeeeee",
-            "prompt.meta": "bg:#1a1a1a #8b949e",
-            "prompt.border": "#30363d",
-            "prompt.permission": "bg:#1a1a1a #d29922",
-            "prompt.danger": "bg:#1a1a1a #f85149",
-            "prompt.input": "bg:#1a1a1a bold #eeeeee",
-            "composer-panel": "noreverse bg:#1a1a1a #c9d1d9",
-            "placeholder": "bg:#1a1a1a #6e7681",
-            "composer-fill": "bg:#1a1a1a #c9d1d9",
-            "composer-rail": "bg:#1a1a1a #58a6ff bold",
-            "composer-mode": "bg:#1a1a1a #58a6ff bold",
-            "composer-model": "bg:#1a1a1a #c9d1d9",
-            "composer-provider": "bg:#1a1a1a #8b949e",
-            "composer-separator": "bg:#1a1a1a #8b949e",
-            "composer-permission": "bg:#1a1a1a #d29922 bold",
-            "composer-footer": "bg:default #8b949e",
-            "composer-hint": "bg:default #8b949e",
-            "composer-key": "bg:default #eeeeee bold",
-            "completion-menu.completion": "bg:#1a1a1a #c9d1d9",
-            "completion-menu.completion.current": "bg:#30363d #ffffff",
-            "completion-menu.meta.completion": "bg:#1a1a1a #8b949e",
-            "completion-menu.meta.completion.current": "bg:#30363d #a0a0a0",
+            "bottom-toolbar": "noreverse #F5F5F5",
+            "bottom-toolbar.text": "noreverse #F5F5F5",
+            "prompt": "bg:#202020 #F5F5F5",
+            "prompt.mode": "bg:#202020 bold #F5F5F5",
+            "prompt.meta": "bg:#202020 #858585",
+            "prompt.border": "#292929",
+            "prompt.permission": "bg:#202020 #d29922 bold",
+            "prompt.danger": "bg:#202020 #f85149 bold",
+            "prompt.input": "bg:#202020 bold #F5F5F5",
+            "composer-panel": "noreverse bg:#202020 #F5F5F5",
+            "composer-toolbar": "noreverse #F5F5F5",
+            "composer-gap": "noreverse",
+            "placeholder": "bg:#202020 #858585",
+            "composer-fill": "bg:#202020 #F5F5F5",
+            "composer-rail": "bg:#202020 #568BFF bold",
+            "composer-mode": "bg:#202020 #568BFF bold",
+            "composer-model": "bg:#202020 #F5F5F5",
+            "composer-provider": "bg:#202020 #858585",
+            "composer-separator": "bg:#202020 #858585",
+            "composer-permission": "bg:#202020 #858585",
+            "composer-gutter": "noreverse",
+            "composer-footer": "#858585",
+            "composer-hint": "#858585",
+            "composer-key": "#F5F5F5 bold",
+            "completion-menu.completion": "bg:#202020 #F5F5F5",
+            "completion-menu.completion.current": "bg:#292929 #F5F5F5",
+            "completion-menu.meta.completion": "bg:#202020 #858585",
+            "completion-menu.meta.completion.current": "bg:#292929 #858585",
         }
     )
 
@@ -200,7 +399,17 @@ def _prompt_continuation(width, line_number, is_soft_wrap):
 
 def _prompt_placeholder(message: str):
     if message.strip() in _EMPTY_LABELS:
-        return "Ask anything…  (/help for commands)"
+        available = max(0, _composer_width() - 2)
+        for candidate in (
+            "Ask anything...  ( /help for commands )",
+            "Ask anything...",
+            "Ask...",
+        ):
+            # Leave a spare cell so the placeholder never soft-wraps onto a
+            # continuation row when it exactly fills the composer.
+            if len(candidate) < available:
+                return candidate
+        return "Ask" if available > 3 else ""
     return None
 
 
@@ -214,7 +423,50 @@ def _multiline_key_bindings(*, palette_enabled: bool = True):
     def _insert_newline(event) -> None:
         event.current_buffer.insert_text("\n")
 
+    def _delete_before_cursor(event) -> None:
+        """Delete the previous character, including a preceding newline."""
+        event.current_buffer.delete_before_cursor(count=1)
+
+    # Some terminal emulators report Backspace as Control-H. Handle both key
+    # names explicitly so deleting at the start of a line joins it to the one
+    # above, matching ordinary text editor behavior.
+    @bindings.add(Keys.Backspace)
+    def _backspace(event) -> None:
+        _delete_before_cursor(event)
+
     if palette_enabled:
+        # Terminals that disambiguate modified Enter keys (xterm
+        # modifyOtherKeys / kitty) still arrive as ControlM, but keep the raw
+        # sequence as key data so Shift+Enter and Ctrl+Enter can add a line
+        # while plain Enter submits.
+        newline_enter_sequences = {
+            "\x1b[27;2;13~",  # Shift + Enter
+            "\x1b[27;5;13~",  # Ctrl + Enter
+            "\x1b[27;6;13~",  # Ctrl + Shift + Enter
+        }
+
+        @bindings.add(Keys.ControlM)
+        def _submit_or_newline(event) -> None:
+            buffer = event.current_buffer
+            if buffer.complete_state is not None:
+                completion = buffer.complete_state.current_completion
+                if completion is not None:
+                    buffer.apply_completion(completion)
+                else:
+                    buffer.cancel_completion()
+                return
+            data = event.key_sequence[-1].data if event.key_sequence else ""
+            if data in newline_enter_sequences:
+                buffer.insert_text("\n")
+            else:
+                buffer.validate_and_handle()
+
+        @bindings.add(Keys.Escape, Keys.ControlM)
+        def _alt_enter_newline(event) -> None:
+            event.current_buffer.insert_text("\n")
+
+    if palette_enabled:
+
         @bindings.add(Keys.BackTab)
         def _cycle_agent_mode(event) -> None:
             global _mode, _mode_overridden
@@ -224,6 +476,7 @@ def _multiline_key_bindings(*, palette_enabled: bool = True):
             event.app.invalidate()
 
     if palette_enabled:
+
         @bindings.add(Keys.ControlP)
         def _open_command_palette(event) -> None:
             global _palette_draft
@@ -234,9 +487,7 @@ def _multiline_key_bindings(*, palette_enabled: bool = True):
             buffer.cursor_position = 1
             buffer.start_completion(select_first=True)
 
-        @bindings.add(
-            Keys.Escape, filter=Condition(lambda: _palette_draft is not None)
-        )
+        @bindings.add(Keys.Escape, filter=Condition(lambda: _palette_draft is not None))
         def _close_command_palette(event) -> None:
             global _palette_draft
             text, cursor_position = _palette_draft
@@ -271,17 +522,48 @@ def _plain_input(message: str) -> str:
         return ""
 
 
-def _apply_session_layout() -> None:
-    """Size and style the input row and toolbar as the composer panel."""
-    composer_width = Dimension.exact(_composer_width())
+def _apply_session_layout(*, composer: bool = True) -> None:
+    """Size the composer and apply terminal-cell padding and spacing."""
+    # Completion menus float over the composer; never reserve extra input rows.
+    _session.reserve_space_for_menu = 0
+    _install_composer_layout()
+    left_margin = _ComposerGutter("left") if Margin is not None else None
+    right_margin = _ComposerGutter("right") if Margin is not None else None
     for window in _session.layout.find_all_windows():
         control = window.content
-        if getattr(control, "buffer", None) is _session.default_buffer:
+        is_input = getattr(control, "buffer", None) is _session.default_buffer
+        toolbar_part = getattr(window, "_hashcode_toolbar_part", None)
+        is_toolbar = (
+            getattr(control, "style", None) == "class:bottom-toolbar.text"
+            or window.style == "class:bottom-toolbar"
+        )
+        if not (is_input or toolbar_part or is_toolbar):
+            continue
+        if is_input or toolbar_part == "metadata":
             window.style = "class:composer-panel"
-            window.width = composer_width
-        elif window.style == "class:bottom-toolbar":
-            window.style = "class:composer-panel"
-            window.width = composer_width
+        elif toolbar_part == "gap":
+            window.style = "class:composer-gap"
+        else:
+            window.style = "class:composer-toolbar"
+        window.width = None
+        # Without this, prompt_toolkit's root HSplit grows the input window to
+        # fill all remaining terminal rows instead of staying content-sized.
+        if to_filter is not None:
+            window.dont_extend_height = to_filter(True)
+        if composer and is_input:
+            if Dimension is not None:
+                window.height = Dimension(min=COMPOSER_INPUT_ROWS)
+            if left_margin is not None and right_margin is not None:
+                window.left_margins = [left_margin]
+                window.right_margins = [right_margin]
+        elif composer and (toolbar_part or is_toolbar):
+            if left_margin is not None and right_margin is not None:
+                window.left_margins = [left_margin]
+                window.right_margins = [right_margin]
+        else:
+            # Inline approval prompts stay flush with the conversation column.
+            window.left_margins = []
+            window.right_margins = []
 
 
 def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
@@ -298,23 +580,42 @@ def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
         except OSError, RuntimeError:
             history = None
         try:
-            _session = PromptSession(history=history, style=_prompt_style())
+            _session = PromptSession(
+                history=history,
+                style=_prompt_style(),
+                cursor=(
+                    CursorShape.BLINKING_BLOCK if CursorShape is not None else None
+                ),
+                reserve_space_for_menu=0,
+            )
         except Exception:
             # Some embedded terminals report TTY input without exposing a usable
             # native console. Fall back to ordinary input in that case.
             return _plain_input(message)
+    is_main = message.strip() in _EMPTY_LABELS
     try:
-        _apply_session_layout()
+        _apply_session_layout(composer=is_main)
     except Exception:
         pass
-    is_main = message.strip() in _EMPTY_LABELS
+    placeholder = _prompt_placeholder(message)
     options = {
-        "multiline": False,
+        "multiline": is_main,
         "key_bindings": _multiline_key_bindings(palette_enabled=is_main),
         "bottom_toolbar": _prompt_toolbar if is_main else None,
-        "placeholder": _prompt_placeholder(message),
+        "placeholder": placeholder,
         "prompt_continuation": _prompt_continuation,
     }
+    if placeholder is not None:
+        # Keep the placeholder argument as plain text for callers, then style
+        # it as muted inside the composer once the prompt application starts.
+        def _style_placeholder() -> None:
+            current = _session.placeholder
+            if isinstance(current, str) and current:
+                _session.placeholder = [("class:placeholder", current)]
+
+        options["pre_run"] = _style_placeholder
+    else:
+        _session.placeholder = None
     if is_main and Completer is not None:
         options["completer"] = _SlashCommandCompleter()
         options["complete_while_typing"] = True
@@ -351,6 +652,7 @@ def parse_command(value: str):
 def command_help() -> str:
     return (
         "Ctrl+P  search commands; Esc restores the current draft\n"
+        "Shift+Enter  add a new line (Ctrl+J and Alt+Enter work too)\n"
         "/help      show this command list\n"
         "/theme     list themes, or switch with /theme <name>\n"
         "/mode      show mode, or switch build | plan | explore | review\n"

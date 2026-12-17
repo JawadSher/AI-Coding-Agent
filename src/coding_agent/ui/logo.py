@@ -30,6 +30,26 @@ _CODE_COLORS = ((255, 255, 255), (61, 61, 61))
 _LETTERS = [(character, *_HASH_COLORS) for character in "hash"] + [
     (character, *_CODE_COLORS) for character in "code"
 ]
+_HASH_COLUMNS = 5
+_LOGO_GAP = 1
+_GLYPH_COLUMNS = 4
+_LETTER_GAP = 1
+
+
+def wordmark_layout() -> tuple[int, int, int]:
+    """Return the ``#`` width, gap, and connected ``hashcode`` width in cells."""
+    letters_width = len(_LETTERS) * _GLYPH_COLUMNS + (len(_LETTERS) - 1) * _LETTER_GAP
+    return _HASH_COLUMNS, _LOGO_GAP, letters_width
+
+
+def wordmark_width() -> int:
+    """Return the full terminal-cell width of the block wordmark."""
+    return sum(wordmark_layout())
+
+
+def wordmark_height() -> int:
+    """Return the number of terminal rows occupied by the half-block wordmark."""
+    return 3
 
 
 def _hash_bitmap() -> list[list[tuple[int, int, int]]]:
@@ -44,10 +64,13 @@ def _hash_bitmap() -> list[list[tuple[int, int, int]]]:
 def _logo_pixels() -> list[list[tuple[int, int, int]]]:
     """Rasterize the wordmark at one pixel per glyph cell."""
     rows = _hash_bitmap()
+    # Keep a clear column between the ``#`` mark and the connected wordmark.
+    for row in rows:
+        row.extend([_BLACK] * _LOGO_GAP)
     for index, (character, solid, shade) in enumerate(_LETTERS):
         if index:
             for row in rows:
-                row.append(_BLACK)
+                row.extend([_BLACK] * _LETTER_GAP)
         glyph = [
             [{"X": solid, "D": shade}.get(cell, _BLACK) for cell in line]
             for line in _LOGO_FONT[character]

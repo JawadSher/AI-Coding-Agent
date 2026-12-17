@@ -137,10 +137,8 @@ class PromptTests(unittest.TestCase):
         self.assertEqual(result, "Hi what you can do for me")
         prompt_text = "".join(text for _style, text in session.args[0])
         self.assertIn("┃", prompt_text)
-        self.assertFalse(session.kwargs["multiline"])
-        toolbar = "".join(
-            text for _style, text in session.kwargs["bottom_toolbar"]()
-        )
+        self.assertTrue(session.kwargs["multiline"])
+        toolbar = "".join(text for _style, text in session.kwargs["bottom_toolbar"]())
         self.assertIn("shift+tab agents", toolbar)
         self.assertIn("ctrl+p commands", toolbar)
         self.assertIn("Ask anything", session.kwargs["placeholder"])
@@ -151,8 +149,9 @@ class PromptTests(unittest.TestCase):
         buffer.insert_text = lambda text: setattr(buffer, "text", text)
         binding.handler(SimpleNamespace(current_buffer=buffer))
         self.assertEqual(buffer.text, "\n")
-        with patch.object(prompts, "_mode", "build"), patch.object(
-            prompts, "_mode_overridden", False
+        with (
+            patch.object(prompts, "_mode", "build"),
+            patch.object(prompts, "_mode_overridden", False),
         ):
             cycle = session.kwargs["key_bindings"].get_bindings_for_keys(
                 (prompts.Keys.BackTab,)
@@ -162,7 +161,9 @@ class PromptTests(unittest.TestCase):
                     app=SimpleNamespace(invalidate=lambda: None),
                 )
             )
-            self.assertIn("Plan", "".join(text for _style, text in prompts._prompt_toolbar()))
+            self.assertIn(
+                "Plan", "".join(text for _style, text in prompts._prompt_toolbar())
+            )
 
     def test_main_composer_frame_and_slash_completion(self):
         from prompt_toolkit.document import Document
@@ -185,6 +186,118 @@ class PromptTests(unittest.TestCase):
         ]
         self.assertEqual(completions, ["/clear"])
         self.assertIn("/thinking", prompts.COMMANDS)
+
+    def test_composer_rows_are_responsive_and_capped(self):
+        from coding_agent.ui import prompts
+
+        with patch.object(prompts, "_terminal_width", return_value=120):
+            toolbar = "".join(text for _style, text in prompts._prompt_toolbar())
+            self.assertEqual(toolbar.count("\n"), 1)
+            metadata, footer = toolbar.split("\n")
+            self.assertEqual(len(metadata), prompts._composer_width())
+            self.assertEqual(len(footer), prompts._composer_width())
+            self.assertLessEqual(prompts._composer_width(), 100)
+            self.assertIn("openai/gpt-oss-120b  Groq  ·  ask", metadata)
+            self.assertIn("shift+tab agents", footer)
+            self.assertIn("ctrl+p commands", footer)
+            self.assertIn("shift+enter newline", footer)
+
+        with patch.object(prompts, "_terminal_width", return_value=24):
+            toolbar = "".join(text for _style, text in prompts._prompt_toolbar())
+            metadata, footer = toolbar.split("\n")
+            self.assertEqual(len(metadata), 24)
+            self.assertEqual(len(footer), 24)
+            self.assertIn("Build", metadata)
+            self.assertIn("shift+tab", footer)
+            self.assertIn("ctrl+p", footer)
+            self.assertNotIn(" agents ", footer)
+
+    def test_composer_window_stays_content_sized_and_centered(self):
+        from coding_agent.ui import prompts
+
+        with create_pipe_input() as pipe_input:
+            session = PromptSession(input=pipe_input, output=DummyOutput())
+            with patch.object(prompts, "_session", session):
+                prompts._apply_session_layout(composer=True)
+                self.assertEqual(session.reserve_space_for_menu, 0)
+                input_window = next(
+                    window
+                    for window in session.layout.find_all_windows()
+                    if getattr(window.content, "buffer", None) is session.default_buffer
+                )
+                self.assertTrue(input_window.dont_extend_height())
+                from coding_agent.ui.components import COMPOSER_INPUT_ROWS
+
+                self.assertEqual(input_window.height.min, COMPOSER_INPUT_ROWS)
+                self.assertGreaterEqual(COMPOSER_INPUT_ROWS, 2)
+                self.assertEqual(len(input_window.left_margins), 1)
+                self.assertEqual(len(input_window.right_margins), 1)
+
+                prompts._apply_session_layout(composer=False)
+                self.assertEqual(input_window.left_margins, [])
+                self.assertEqual(input_window.right_margins, [])
+
+    def test_enter_submits_shift_enter_adds_a_line_and_completion_wins(self):
+        from prompt_toolkit.key_binding.key_processor import KeyPress
+
+        from coding_agent.ui import prompts
+
+        bindings = prompts._multiline_key_bindings(palette_enabled=True)
+        enter = bindings.get_bindings_for_keys((prompts.Keys.ControlM,))[0]
+
+        class Buffer:
+            def __init__(self):
+                self.text = ""
+                self.complete_state = None
+                self.submitted = 0
+                self.applied = []
+                self.cancelled = 0
+
+            def insert_text(self, text):
+                self.text += text
+
+            def validate_and_handle(self):
+                self.submitted += 1
+
+            def apply_completion(self, completion):
+                self.applied.append(completion)
+
+            def cancel_completion(self):
+                self.cancelled += 1
+
+        buffer = Buffer()
+        plain = SimpleNamespace(
+            current_buffer=buffer,
+            key_sequence=[KeyPress(prompts.Keys.ControlM, "\r")],
+        )
+        enter.handler(plain)
+        self.assertEqual(buffer.submitted, 1)
+
+        shifted = SimpleNamespace(
+            current_buffer=buffer,
+            key_sequence=[KeyPress(prompts.Keys.ControlM, "\x1b[27;2;13~")],
+        )
+        enter.handler(shifted)
+        self.assertEqual(buffer.text, "\n")
+        self.assertEqual(buffer.submitted, 1)
+
+        buffer.complete_state = SimpleNamespace(current_completion="theme")
+        enter.handler(shifted)
+        self.assertEqual(buffer.applied, ["theme"])
+
+    def test_prompt_toolkit_enter_submits_and_shift_enter_inserts_newline(self):
+        from coding_agent.ui import prompts
+
+        with create_pipe_input() as pipe_input:
+            session = PromptSession(input=pipe_input, output=DummyOutput())
+            pipe_input.send_text("first\x1b[27;2;13~second\r")
+            with (
+                patch("coding_agent.ui.prompts._session", session),
+                patch("coding_agent.ui.prompts.sys.stdin.isatty", return_value=True),
+            ):
+                result = prompt_input("")
+
+        self.assertEqual(result, "first\nsecond")
 
     def test_prompt_toolkit_submits_multiline_text_after_control_enter(self):
         from coding_agent.ui import prompts
@@ -291,11 +404,22 @@ class RenderTests(unittest.TestCase):
             self.assertIn(expected, rendered)
 
     def test_terminal_wordmark_uses_brand_glyphs(self) -> None:
+        from coding_agent.ui.logo import (
+            wordmark_height,
+            wordmark_layout,
+            wordmark_width,
+        )
+
+        self.assertEqual(wordmark_layout(), (5, 1, 39))
+        self.assertEqual(wordmark_width(), 45)
+        self.assertEqual(wordmark_height(), 3)
         mark = render_wordmark()
         rows = mark.plain.splitlines()
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(set(row) <= set("▀ ") for row in rows))
         self.assertLessEqual(max(len(row) for row in rows), 50)
+        self.assertTrue(all(len(row) == 45 for row in rows))
+        self.assertTrue(all(row[5] == " " for row in rows))
         foregrounds = {span.style.split(" on ")[0] for span in mark.spans}
         self.assertIn("#747474", foregrounds)
         self.assertIn("#ffffff", foregrounds)
