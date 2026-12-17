@@ -2,7 +2,6 @@
 
 from .components import (
     render_command_palette,
-    render_composer_panel,
     render_error,
     render_header,
     render_task_summary,
@@ -21,7 +20,6 @@ __all__ = [
     "console",
     "refresh_console",
     "render_command_palette",
-    "render_composer_panel",
     "render_error",
     "render_header",
     "render_task_summary",

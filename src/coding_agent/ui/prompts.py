@@ -75,10 +75,9 @@ class _SlashCommandCompleter(Completer):  # type: ignore[misc]
 
 
 def _prompt_toolbar():
-    """Build the fixed-height composer panel and its right-aligned footer."""
+    """Build the composer metadata row and its right-aligned footer."""
     width = _composer_width()
     rail = [("class:composer-rail", "┃")]
-    spacer = rail + [("class:composer-fill", " " * (width - 1) + "\n")]
 
     provider = " Groq"
     permission = PERMISSION_MODE.lower()
@@ -104,24 +103,27 @@ def _prompt_toolbar():
     ]
     if effort:
         metadata.append(("class:composer-separator", "  ·  "))
-        metadata.append(("class:composer-mode", effort))
+        metadata.append(("class:composer-permission", effort))
 
     metadata_width = sum(len(fragment) for _style, fragment in metadata)
     metadata.extend(
         [("class:composer-fill", " " * max(0, width - metadata_width)), ("", "\n")]
     )
 
-    footer = "shift+tab agents   ctrl+p commands"
-    footer_gap = max(1, width - len(footer) - 2)
-    return (
-        spacer * 2
-        + metadata
-        + [
-            ("class:composer-footer", "~" + " " * footer_gap),
-            ("class:composer-footer-label", footer),
-            ("class:composer-footer", " "),
-        ]
-    )
+    hints = [
+        ("class:composer-key", "shift+tab"),
+        ("class:composer-hint", " agents   "),
+        ("class:composer-key", "ctrl+p"),
+        ("class:composer-hint", " commands"),
+    ]
+    hints_width = sum(len(fragment) for _style, fragment in hints)
+    footer_gap = max(1, width - 1 - hints_width)
+    footer = [
+        ("class:composer-hint", "~"),
+        ("class:composer-hint", " " * footer_gap),
+        *hints,
+    ]
+    return metadata + footer
 
 
 def _composer_width() -> int:
@@ -138,27 +140,32 @@ def _composer_width() -> int:
 def _prompt_style():
     return Style.from_dict(
         {
-            "prompt": "bg:#0d1117 #eeeeee",
-            "prompt.mode": "bg:#0d1117 bold #eeeeee",
-            "prompt.meta": "bg:#0d1117 #8b949e",
+            # Reset prompt_toolkit's default ``bottom-toolbar: reverse`` style,
+            # which otherwise turns the composer panel into a light bar.
+            "bottom-toolbar": "noreverse bg:#1a1a1a #c9d1d9",
+            "bottom-toolbar.text": "noreverse bg:#1a1a1a #c9d1d9",
+            "prompt": "bg:#1a1a1a #eeeeee",
+            "prompt.mode": "bg:#1a1a1a bold #eeeeee",
+            "prompt.meta": "bg:#1a1a1a #8b949e",
             "prompt.border": "#30363d",
-            "prompt.permission": "bg:#0d1117 #d29922",
-            "prompt.danger": "bg:#0d1117 #f85149",
-            "prompt.input": "bg:#0d1117 bold #eeeeee",
-            "composer-panel": "bg:#0d1117 #c9d1d9",
-            "placeholder": "bg:#0d1117 #8b949e",
-            "composer-fill": "#c9d1d9",
-            "composer-rail": "#58a6ff",
-            "composer-mode": "#58a6ff bold",
-            "composer-model": "#c9d1d9",
-            "composer-provider": "#8b949e",
-            "composer-separator": "#8b949e",
-            "composer-permission": "#d29922 bold",
-            "composer-footer": "bg:#0d1117 #8b949e",
-            "composer-footer-label": "bg:#0d1117 #eeeeee bold",
-            "completion-menu.completion": "bg:#0d1117 #c9d1d9",
+            "prompt.permission": "bg:#1a1a1a #d29922",
+            "prompt.danger": "bg:#1a1a1a #f85149",
+            "prompt.input": "bg:#1a1a1a bold #eeeeee",
+            "composer-panel": "noreverse bg:#1a1a1a #c9d1d9",
+            "placeholder": "bg:#1a1a1a #6e7681",
+            "composer-fill": "bg:#1a1a1a #c9d1d9",
+            "composer-rail": "bg:#1a1a1a #58a6ff bold",
+            "composer-mode": "bg:#1a1a1a #58a6ff bold",
+            "composer-model": "bg:#1a1a1a #c9d1d9",
+            "composer-provider": "bg:#1a1a1a #8b949e",
+            "composer-separator": "bg:#1a1a1a #8b949e",
+            "composer-permission": "bg:#1a1a1a #d29922 bold",
+            "composer-footer": "bg:default #8b949e",
+            "composer-hint": "bg:default #8b949e",
+            "composer-key": "bg:default #eeeeee bold",
+            "completion-menu.completion": "bg:#1a1a1a #c9d1d9",
             "completion-menu.completion.current": "bg:#30363d #ffffff",
-            "completion-menu.meta.completion": "bg:#0d1117 #8b949e",
+            "completion-menu.meta.completion": "bg:#1a1a1a #8b949e",
             "completion-menu.meta.completion.current": "bg:#30363d #a0a0a0",
         }
     )
@@ -264,6 +271,19 @@ def _plain_input(message: str) -> str:
         return ""
 
 
+def _apply_session_layout() -> None:
+    """Size and style the input row and toolbar as the composer panel."""
+    composer_width = Dimension.exact(_composer_width())
+    for window in _session.layout.find_all_windows():
+        control = window.content
+        if getattr(control, "buffer", None) is _session.default_buffer:
+            window.style = "class:composer-panel"
+            window.width = composer_width
+        elif window.style == "class:bottom-toolbar":
+            window.style = "class:composer-panel"
+            window.width = composer_width
+
+
 def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
     if input_fn is not None:
         return input_fn(message)
@@ -279,19 +299,14 @@ def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
             history = None
         try:
             _session = PromptSession(history=history, style=_prompt_style())
-            composer_width = Dimension.exact(_composer_width())
-            for window in _session.layout.find_all_windows():
-                control = window.content
-                if getattr(control, "buffer", None) is _session.default_buffer:
-                    window.style = "class:composer-panel"
-                    window.width = composer_width
-                elif window.style == "class:bottom-toolbar":
-                    window.style = "class:composer-panel"
-                    window.width = composer_width
         except Exception:
             # Some embedded terminals report TTY input without exposing a usable
             # native console. Fall back to ordinary input in that case.
             return _plain_input(message)
+    try:
+        _apply_session_layout()
+    except Exception:
+        pass
     is_main = message.strip() in _EMPTY_LABELS
     options = {
         "multiline": False,

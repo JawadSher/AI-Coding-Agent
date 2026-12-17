@@ -67,7 +67,6 @@ from ..ui.components import (
     begin_conversation,
     position_composer_at_bottom,
     render_command_palette,
-    render_composer_panel,
     render_error,
     render_response,
     render_task_summary,
@@ -273,25 +272,6 @@ def summarize_llm_error(exc: Exception) -> str:
     return " ".join(message.split())[:240] or exc.__class__.__name__
 
 
-def _composer_metadata(state: AgentState) -> dict[str, str]:
-    """Build the composer metadata row from the current session state."""
-    mode = get_mode(state.agent_mode)
-    parts: dict[str, str] = {
-        "agent": mode.title,
-    }
-    try:
-        from ..config import GROQ_MODEL
-
-        parts["model"] = GROQ_MODEL
-    except Exception:  # pragma: no cover - config always available
-        parts["model"] = ""
-    parts["provider"] = "Groq"
-    effort = state.dependency_info.get("reasoning_effort", "")
-    if effort:
-        parts["effort"] = str(effort)
-    return parts
-
-
 def user_input(state: AgentState) -> AgentState:
     """Accept the developer's input through the terminal.
 
@@ -302,14 +282,6 @@ def user_input(state: AgentState) -> AgentState:
     while True:
         try:
             position_composer_at_bottom()
-            meta = _composer_metadata(state)
-            render_composer_panel(
-                agent=meta.get("agent", "Build"),
-                model=meta.get("model", ""),
-                provider=meta.get("provider", ""),
-                effort=meta.get("effort", ""),
-                placeholder="Ask anything…  (/help for commands)",
-            )
             request = prompt_input("\n").strip()
         except EOFError:
             console.print("\nInput closed. Exiting.", style="muted")

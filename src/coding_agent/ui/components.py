@@ -11,8 +11,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from rich.text import Text
-from rich.panel import Panel
-from rich.box import SQUARE, ROUNDED
 
 from .console import console
 from .logo import render_wordmark, supports_logo
@@ -65,8 +63,8 @@ def render_header(project: str, mode: str, *, centered: bool = False) -> None:
     """Show the compact wordmark and session identity above the prompt."""
     global _startup_screen
     if centered and console.is_terminal:
-        # Reserve room for the header, composer, and toolbar on the welcome view.
-        console.print("\n" * max(0, (console.height - 11) // 2), end="")
+        # Reserve room for the header, composer, and footer on the welcome view.
+        console.print("\n" * max(0, (console.height - 9) // 2), end="")
         _startup_screen = True
     encoding = getattr(console.file, "encoding", None)
     if console.is_terminal and console.color_system and supports_logo(encoding):
@@ -101,9 +99,9 @@ def position_composer_at_bottom() -> None:
     """Anchor follow-up prompts near the bottom of an interactive terminal."""
     if _startup_screen or not console.is_terminal:
         return
-    # The active composer occupies five rows: four for its panel and one for
-    # the shortcut footer. Keep one terminal cell of margin on each side.
-    row = max(1, console.height - 4)
+    # The active composer occupies three rows: the input line, the metadata
+    # row, and the shortcut footer. Keep the block anchored to the bottom.
+    row = max(1, console.height - 2)
     console.file.write(f"\x1b[{row};2H")
     console.file.flush()
 
@@ -381,21 +379,21 @@ def render_response(message: str, *, heading: str = "") -> None:
 
 
 def render_user_message(message: str) -> None:
-    """Render a submitted request as a distinct, compact transcript block."""
+    """Render a submitted request as a full-width block with an accent rail."""
     if not message.strip():
         return
-    console.print(
-        Panel(
-            Text(message.strip(), style="user_input"),
-            title=Text("You", style="muted"),
-            title_align="left",
-            box=SQUARE,
-            border_style="info",
-            style="panel",
-            padding=(0, 1),
-            expand=True,
-        )
-    )
+    inner_width = max(8, console.width - 2)
+    rail = symbol("rail")
+    lines = message.strip().splitlines() or [""]
+    block = Text()
+    for index, line in enumerate(lines):
+        if index:
+            block.append("\n")
+        block.append(" ", style="on #1a1a1a")
+        block.append(f"{rail} ", style="#58a6ff bold on #1a1a1a")
+        block.append(line, style="bold #eeeeee on #1a1a1a")
+        block.append(" " * max(0, inner_width - 2 - len(line)), style="on #1a1a1a")
+    console.print(block)
     console.print()
 
 
@@ -448,49 +446,6 @@ def render_tool_activity(entries: list[dict[str, str]]) -> None:
                 style=result_style,
             )
             console.print(line)
-
-
-def render_composer_panel(
-    *,
-    agent: str = "Build",
-    model: str = "",
-    provider: str = "",
-    effort: str = "",
-    placeholder: str = "Ask anything…",
-    kind: str = "input",
-    label: str = "",
-) -> None:
-    """Render a visually distinct composer panel above the input area.
-
-    The panel has a subtle background, an accent rail on the left, and a
-    metadata row showing the active agent, model, provider, and reasoning
-    effort where the application supports it.
-    """
-    meta_parts = [agent]
-    if model:
-        meta_parts.append(model)
-    if provider:
-        meta_parts.append(provider)
-    if effort:
-        meta_parts.append(effort)
-    meta = "  ·  ".join(meta_parts)
-
-    console.print()
-    console.print(
-        Panel(
-            Text(meta, style="metadata"),
-            title=Text("Composer", style="accent"),
-            title_align="left",
-            box=ROUNDED,
-            border_style="panel.border",
-            style="panel",
-            padding=(0, 1),
-            expand=True,
-        )
-    )
-    if label:
-        console.print(Text(label, style="muted"))
-    console.print(Text(placeholder, style="muted"))
 
 
 def render_command_palette(commands: list[dict[str, str]], *, query: str = "") -> None:

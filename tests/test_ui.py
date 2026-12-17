@@ -174,7 +174,7 @@ class PromptTests(unittest.TestCase):
         toolbar = "".join(text for _style, text in prompts._prompt_toolbar())
         self.assertIn("Build", toolbar)
         self.assertIn("Groq", toolbar)
-        self.assertEqual(toolbar.count("\n"), 3)
+        self.assertEqual(toolbar.count("\n"), 1)
         self.assertIn("Ask anything", prompts._prompt_placeholder(""))
 
         completions = [
