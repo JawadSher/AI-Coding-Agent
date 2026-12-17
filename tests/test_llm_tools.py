@@ -325,7 +325,7 @@ class LLMToolCallingTests(unittest.TestCase):
 
 
 class LLMStreamingTests(unittest.TestCase):
-    def test_stream_chat_forwards_reasoning_and_content(self) -> None:
+    def test_stream_chat_ignores_reasoning_and_forwards_visible_content(self) -> None:
         events = [
             _stream_delta(reasoning="Check the parser. "),
             _stream_delta(content="Hel"),
@@ -341,7 +341,6 @@ class LLMStreamingTests(unittest.TestCase):
             patch("coding_agent.llm.start_streamed_response"),
             patch("coding_agent.llm.append_stream_chunk"),
             patch("coding_agent.llm.finish_streamed_response"),
-            patch("coding_agent.llm.append_reasoning") as log_reasoning,
         ):
             result = client.stream_chat(
                 [{"role": "user", "content": "hi"}],
@@ -351,9 +350,8 @@ class LLMStreamingTests(unittest.TestCase):
             )
 
         self.assertEqual(result, "Hello")
-        self.assertEqual(reasoning, ["Check the parser. "])
+        self.assertEqual(reasoning, [])
         self.assertEqual(content, ["Hel", "lo"])
-        log_reasoning.assert_called_once_with("Test", "Check the parser. ")
 
 
 if __name__ == "__main__":

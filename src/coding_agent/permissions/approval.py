@@ -71,6 +71,18 @@ class ApprovalManager:
         input_fn: Callable[[str], str] | None = None,
     ) -> ApprovalOutcome:
         """Show the approval details and return an explicit outcome."""
+        from ..ui.activity import pause_activities
+
+        with pause_activities():
+            return self._prompt_paused(request, input_fn=input_fn)
+
+    def _prompt_paused(
+        self,
+        request: ApprovalRequest,
+        *,
+        input_fn: Callable[[str], str] | None = None,
+    ) -> ApprovalOutcome:
+        """Render and collect approval while live activity is suspended."""
         self._render(request)
         deleting = request.stage in _DELETE_STAGES or (
             request.preview is not None and request.preview.get("is_project_root")

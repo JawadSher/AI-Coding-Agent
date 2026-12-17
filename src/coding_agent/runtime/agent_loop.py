@@ -85,6 +85,7 @@ class AgentLoopResult:
     change_journal: Any = None
     git_inspected: bool = False
     git_status_summary: str = ""
+    tool_activity: list[dict[str, str]] = field(default_factory=list)
 
 
 def _summarize_error(exc: Exception) -> str:
@@ -190,6 +191,7 @@ def run_agent_loop(
     session.agent_mode = resolved_mode
     policy.agent_mode = resolved_mode
     tools = filter_tools_for_mode(tools, resolved_mode)
+    tool_activity: list[dict[str, str]] = []
 
     def _result(**kwargs: Any) -> AgentLoopResult:
         return AgentLoopResult(
@@ -202,6 +204,7 @@ def run_agent_loop(
             change_journal=session.change_journal,
             git_inspected=session.git_inspected,
             git_status_summary=session.git_status_summary,
+            tool_activity=list(tool_activity),
             **kwargs,
         )
 
@@ -466,6 +469,31 @@ def run_agent_loop(
         for index, call in enumerate(parsed_calls):
             result = results_by_index[index] or _error_envelope(
                 call.name, "Missing tool result for this call."
+            )
+            spec = registry.get(call.name)
+            category = spec.category if spec is not None else "other"
+            if spec is not None and spec.read_only:
+                group = "reads"
+            elif category == "execution":
+                group = "commands"
+            else:
+                group = category
+            target = str(
+                call.arguments.get("path")
+                or call.arguments.get("working_directory")
+                or ""
+            )
+            tool_activity.append(
+                {
+                    "group": group,
+                    "label": call.name.replace("_", " "),
+                    "target": target[:120],
+                    "status": (
+                        "completed"
+                        if result.get("success")
+                        else "blocked" if result.get("denied") else "failed"
+                    ),
+                }
             )
             session.add_message(
                 {

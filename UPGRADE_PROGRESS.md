@@ -828,3 +828,41 @@ foundations; close the listed gaps.
   prompt frame, and streamed reasoning/content forwarding.
   `uv run python -m unittest discover -s tests` -> **335 tests, 333 passing,
   2 skipped**; Black clean. All changes remain uncommitted.
+
+### 2026-12-17 - Transcript, composer, and observable activity refinement
+
+- Added a shaded user-message panel and a continuous dark background for the
+  prompt input, metadata, and permission prompt rows.
+- Added a Ctrl+P searchable command picker using the existing slash-command
+  completions. Escape restores the prompt draft; approval input is unaffected.
+- Added a collapsed summary of actual runtime tool calls grouped by reads,
+  commands, and other categories. `/activity` expands the latest group;
+  `/tools` and `/thinking` are aliases.
+- Streamed user-facing replies and proposals into a temporary live view with
+  an activity indicator; the completed response is then rendered once in the
+  normal Markdown style.
+- Removed provider reasoning from terminal rendering and `response.md`;
+  `/thinking` now opens only observable tool activity. The LLM stream continues
+  to deliver user-facing content callbacks and the live status indicator.
+- Updated README usage notes and the existing tests that covered the old
+  reasoning drawer behavior.
+
+### 2026-12-17 - Welcome layout and transcript spacing
+
+- Vertically centered the startup welcome view. The first submitted request
+  clears that view and begins a clean transcript; subsequent input stays near
+  the latest output at the terminal bottom.
+- Erased the submitted prompt_toolkit composer echo so each request is shown
+  once in its shaded `You` panel.
+- Added blank-line separation after submitted requests and assistant replies so
+  the progress status, answer, and next composer are easier to distinguish.
+- Updated README usage notes for the welcome and conversation layouts.
+
+### 2026-12-17 - Composer dimensions and metadata alignment
+
+- Expanded the input surface to four terminal rows, with a continuous dark
+  background and blue left rail. The mode, model, provider, and permission
+  metadata now sit on the panel's bottom row.
+- Moved the shortcut footer below the composer and aligned it to the right.
+- Added Shift+Tab mode cycling so the displayed agent shortcut is functional.
+- Updated the UI tests and README description for the composer layout.

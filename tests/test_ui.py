@@ -132,17 +132,18 @@ class PromptTests(unittest.TestCase):
             patch("coding_agent.ui.prompts._session", session),
             patch("coding_agent.ui.prompts.sys.stdin.isatty", return_value=True),
         ):
-            result = prompt_input("prompt> ")
+            result = prompt_input("")
 
         self.assertEqual(result, "Hi what you can do for me")
         prompt_text = "".join(text for _style, text in session.args[0])
         self.assertIn("┃", prompt_text)
-        self.assertIn("prompt>", prompt_text)
         self.assertFalse(session.kwargs["multiline"])
-        toolbar = "".join(text for _style, text in session.kwargs["bottom_toolbar"])
-        self.assertIn("ctrl+enter", toolbar)
-        self.assertIn("enter send", toolbar)
-        self.assertEqual(session.kwargs["placeholder"], None)
+        toolbar = "".join(
+            text for _style, text in session.kwargs["bottom_toolbar"]()
+        )
+        self.assertIn("shift+tab agents", toolbar)
+        self.assertIn("ctrl+p commands", toolbar)
+        self.assertIn("Ask anything", session.kwargs["placeholder"])
         binding = session.kwargs["key_bindings"].get_bindings_for_keys(
             (prompts.Keys.ControlJ,)
         )[0]
@@ -150,6 +151,18 @@ class PromptTests(unittest.TestCase):
         buffer.insert_text = lambda text: setattr(buffer, "text", text)
         binding.handler(SimpleNamespace(current_buffer=buffer))
         self.assertEqual(buffer.text, "\n")
+        with patch.object(prompts, "_mode", "build"), patch.object(
+            prompts, "_mode_overridden", False
+        ):
+            cycle = session.kwargs["key_bindings"].get_bindings_for_keys(
+                (prompts.Keys.BackTab,)
+            )[0]
+            cycle.handler(
+                SimpleNamespace(
+                    app=SimpleNamespace(invalidate=lambda: None),
+                )
+            )
+            self.assertIn("Plan", "".join(text for _style, text in prompts._prompt_toolbar()))
 
     def test_main_composer_frame_and_slash_completion(self):
         from prompt_toolkit.document import Document
@@ -158,7 +171,10 @@ class PromptTests(unittest.TestCase):
 
         frame = "".join(text for _style, text in prompts._prompt_message(""))
         self.assertIn("┃", frame)
-        self.assertIn("Build", frame)
+        toolbar = "".join(text for _style, text in prompts._prompt_toolbar())
+        self.assertIn("Build", toolbar)
+        self.assertIn("Groq", toolbar)
+        self.assertEqual(toolbar.count("\n"), 3)
         self.assertIn("Ask anything", prompts._prompt_placeholder(""))
 
         completions = [
@@ -217,24 +233,26 @@ class ActivityTests(unittest.TestCase):
         activity._expanded = False
         reset_thinking()
 
-    def test_thinking_drawer_is_collapsed_until_expanded(self) -> None:
+    def test_thinking_drawer_never_exposes_private_model_reasoning(self) -> None:
         drawer = ThinkingDrawer("Fallback title")
         drawer.add("Inspect the parser first\n")
         drawer.add("Then patch the failing branch.")
-        self.assertEqual(drawer.title(), "Inspect the parser first")
+        self.assertEqual(drawer.title(), "Fallback title")
 
         collapsed = io.StringIO()
         with redirect_stdout(collapsed):
             drawer.render()
         rendered = collapsed.getvalue()
-        self.assertIn("Thinking", rendered)
-        self.assertIn("Inspect the parser first", rendered)
+        self.assertIn("Working", rendered)
+        self.assertIn("Fallback title", rendered)
+        self.assertNotIn("Inspect the parser first", rendered)
         self.assertNotIn("Then patch the failing branch.", rendered)
 
         expanded = io.StringIO()
         with redirect_stdout(expanded):
             toggle_thinking("on")
-        self.assertIn("Then patch the failing branch.", expanded.getvalue())
+        self.assertIn("Private model reasoning is hidden", expanded.getvalue())
+        self.assertNotIn("Then patch the failing branch.", expanded.getvalue())
 
     def test_markdown_styling_preserves_the_original_text(self) -> None:
         source = "# Title\n\n- item with `code` and **bold**\n\n```\nraw code\n```"

@@ -45,16 +45,34 @@ from ..tools.change_tracker import ChangeJournal
 from ..tools.path_utils import resolve_project_path
 from ..tools.registry import REGISTRY, validate_tool_arguments
 from ..tools.text_io import normalize_newlines, read_text_file
-from ..ui.activity import ThinkingDrawer, activity, reset_thinking, toggle_thinking
+from ..ui.activity import (
+    activity,
+    render_tool_activity,
+    reset_thinking,
+    toggle_tool_activity,
+)
 from ..ui.console import console
 from ..ui.markdown import style_markdown
-from ..ui.prompts import command_help, parse_command, prompt_input, set_mode
+from ..ui.prompts import (
+    command_help,
+    get_mode as get_prompt_mode,
+    has_mode_override as has_prompt_mode_override,
+    parse_command,
+    prompt_input,
+    set_mode,
+)
 from ..ui.theme import THEMES
 from ..ui.theme_manager import theme_manager
 from ..ui.components import (
+    begin_conversation,
+    position_composer_at_bottom,
+    render_command_palette,
+    render_composer_panel,
     render_error,
     render_response,
     render_task_summary,
+    render_tool_activity,
+    render_user_message,
     render_verification,
     status,
     symbol,
@@ -90,6 +108,7 @@ def _chat_with_events(
     node: str,
     log_section: str,
     agent_mode: str = "",
+    stream_visible: bool = False,
 ) -> str:
     """Call the LLM while recording observable request/response metadata.
 
@@ -104,33 +123,59 @@ def _chat_with_events(
         messages=len(messages),
         prompt_chars=prompt_chars,
     )
-    drawer = ThinkingDrawer(
-        title_hint=log_section.replace("LLM ", "").strip() or node.replace("_", " ")
-    )
     stream_chat = getattr(llm, "stream_chat", None)
     try:
-        with activity("Thinking", drawer.title_hint) as live:
+        title = log_section.replace("LLM ", "").strip() or node.replace("_", " ")
+        if stream_visible and callable(stream_chat) and console.is_terminal:
+            from rich.console import Group
+            from rich.live import Live
+            from rich.spinner import Spinner
+            from rich.text import Text
 
-            def on_reasoning(chunk: str) -> None:
-                drawer.add(chunk)
-                live.update(detail=drawer.title())
+            chunks: list[str] = []
+            spinner = Spinner(
+                "dots",
+                text=Text(f" {title}…", style="muted"),
+                style="info",
+            )
+            live = Live(
+                Group(spinner, Text("", style="assistant")),
+                console=console,
+                refresh_per_second=12,
+                transient=True,
+            )
 
-            def on_content(_chunk: str) -> None:
-                live.update(label="Writing", detail=log_section)
+            def on_content(chunk: str) -> None:
+                chunks.append(chunk)
+                live.update(
+                    Group(spinner, Text("".join(chunks), style="assistant"))
+                )
 
-            if callable(stream_chat):
+            with live:
                 response = stream_chat(
                     messages,
                     log_section=log_section,
-                    on_reasoning=on_reasoning,
                     on_content=on_content,
                 )
-            else:
-                response = llm.chat(messages, log_section=log_section)
+        elif stream_visible and callable(stream_chat):
+            response = stream_chat(messages, log_section=log_section)
+        else:
+            with activity("Working", title) as live:
+
+                def on_content(_chunk: str) -> None:
+                    live.update(label="Receiving response", detail=title)
+
+                if callable(stream_chat):
+                    response = stream_chat(
+                        messages,
+                        log_section=log_section,
+                        on_content=on_content,
+                    )
+                else:
+                    response = llm.chat(messages, log_section=log_section)
     except Exception as exc:
         emit_event("llm_error", node=node, error=summarize_llm_error(exc))
         raise
-    drawer.render()
     emit_event("llm_response", node=node, response_chars=len(response or ""))
     return response
 
@@ -228,10 +273,43 @@ def summarize_llm_error(exc: Exception) -> str:
     return " ".join(message.split())[:240] or exc.__class__.__name__
 
 
+def _composer_metadata(state: AgentState) -> dict[str, str]:
+    """Build the composer metadata row from the current session state."""
+    mode = get_mode(state.agent_mode)
+    parts: dict[str, str] = {
+        "agent": mode.title,
+    }
+    try:
+        from ..config import GROQ_MODEL
+
+        parts["model"] = GROQ_MODEL
+    except Exception:  # pragma: no cover - config always available
+        parts["model"] = ""
+    parts["provider"] = "Groq"
+    effort = state.dependency_info.get("reasoning_effort", "")
+    if effort:
+        parts["effort"] = str(effort)
+    return parts
+
+
 def user_input(state: AgentState) -> AgentState:
-    """Accept the developer's input through the terminal."""
+    """Accept the developer's input through the terminal.
+
+    The composer panel stays visible with the draft preserved while the agent
+    works or asks for permission. A metadata row shows the active agent,
+    model, provider, and reasoning effort.
+    """
     while True:
         try:
+            position_composer_at_bottom()
+            meta = _composer_metadata(state)
+            render_composer_panel(
+                agent=meta.get("agent", "Build"),
+                model=meta.get("model", ""),
+                provider=meta.get("provider", ""),
+                effort=meta.get("effort", ""),
+                placeholder="Ask anything…  (/help for commands)",
+            )
             request = prompt_input("\n").strip()
         except EOFError:
             console.print("\nInput closed. Exiting.", style="muted")
@@ -280,7 +358,13 @@ def user_input(state: AgentState) -> AgentState:
                     set_mode(mode)
                     console.print(f"Agent mode set to {mode}.")
         elif command.name == "thinking":
-            toggle_thinking(command.argument)
+            console.print(
+                "Private model reasoning is hidden. Showing observable tool activity instead.",
+                style="muted",
+            )
+            toggle_tool_activity(command.argument)
+        elif command.name in {"activity", "tools"}:
+            toggle_tool_activity(command.argument)
         elif command.name == "status":
             console.print(
                 f"Ready · mode: {state.agent_mode} · theme: {theme_manager.name}"
@@ -303,7 +387,9 @@ def user_input(state: AgentState) -> AgentState:
     reset_response_log()
     reset_events()
     reset_thinking()
+    begin_conversation()
     state.user_request = request
+    render_user_message(request)
     state.request_intent = classify_request_intent(request)
     tasks = split_task_request(request)
     if len(tasks) > 1:
@@ -314,6 +400,8 @@ def user_input(state: AgentState) -> AgentState:
             f"Split the developer request into {len(tasks)} ordered sub-tasks.",
         )
 
+    if has_prompt_mode_override():
+        state.agent_mode = get_prompt_mode()
     mode = get_mode(state.agent_mode)
     state.agent_mode = mode.name
     emit_event(
@@ -406,6 +494,7 @@ def direct_response(state: AgentState) -> AgentState:
             node="direct_response",
             log_section="Direct Response",
             agent_mode=state.agent_mode,
+            stream_visible=True,
         )
     except Exception as exc:  # noqa: BLE001
         detail = summarize_llm_error(exc)
@@ -828,6 +917,7 @@ def agent_loop(state: AgentState) -> AgentState:
         )
 
     state.agent_steps = result.steps
+    render_tool_activity(getattr(result, "tool_activity", []))
     state.context_compactions += result.context_compactions
     state.context_tokens = result.context_tokens
     if getattr(result, "change_journal", None) is not None:
@@ -1006,6 +1096,7 @@ def propose_solution(state: AgentState) -> AgentState:
             node="propose_solution",
             log_section="3. Proposed Solution",
             agent_mode=state.agent_mode,
+            stream_visible=True,
         )
         state.proposed_changes = proposal
     except Exception as exc:  # noqa: BLE001

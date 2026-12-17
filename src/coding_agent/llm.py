@@ -9,7 +9,6 @@ from groq import Groq
 
 from .config import GROQ_API_KEY, GROQ_MODEL, LLM_MAX_RETRIES, LLM_RETRY_BASE_DELAY
 from .response_log import (
-    append_reasoning,
     append_response,
     append_stream_chunk,
     finish_streamed_response,
@@ -151,9 +150,9 @@ class LLMClient:
     ) -> str:
         """Send a chat completion request and return the assistant's reply text.
 
-        When streaming, ``on_reasoning`` and ``on_content`` receive each
-        reasoning/content delta as it arrives. Reasoning is also appended to
-        the response log separately from the visible answer.
+        When streaming, ``on_content`` receives each visible content delta as
+        it arrives. Provider reasoning deltas are intentionally ignored so
+        private chain-of-thought is never shown or logged.
         """
         if not stream:
             response = self._create_with_retry(
@@ -168,7 +167,6 @@ class LLMClient:
 
         start_streamed_response(log_section, messages)
         chunks: list[str] = []
-        reasoning_chunks: list[str] = []
         try:
             stream_response = self._create_with_retry(
                 model=self.model,
@@ -181,13 +179,6 @@ class LLMClient:
                 if not event.choices:
                     continue
                 delta = event.choices[0].delta
-                reasoning = getattr(delta, "reasoning", None) or getattr(
-                    delta, "reasoning_content", None
-                )
-                if reasoning:
-                    reasoning_chunks.append(reasoning)
-                    if callable(on_reasoning):
-                        on_reasoning(reasoning)
                 chunk = getattr(delta, "content", None)
                 if not chunk:
                     continue
@@ -197,8 +188,6 @@ class LLMClient:
                     on_content(chunk)
         finally:
             finish_streamed_response()
-            if reasoning_chunks:
-                append_reasoning(log_section, "".join(reasoning_chunks))
         return "".join(chunks)
 
     def stream_chat(

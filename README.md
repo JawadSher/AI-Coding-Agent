@@ -429,16 +429,27 @@ When run from inside the active `uv` tool environment, uninstall is scheduled to
 
 ## Usage
 
-The interactive terminal opens with a compact three-row block wordmark and an
-opencode-inspired composer: a `┃` rail showing the active agent and model, a
-placeholder on the empty line, slash-command completion, and a hint row with
-the keyboard shortcuts. Press Enter to send and Ctrl+Enter to add a line.
-While the model is working, a live spinner shows what it is doing; streamed
-model reasoning is collected into a titled `Thinking` drawer that stays
-collapsed by default. Type `/thinking` (or `/thinking on`) to expand the last
-drawer, and `/thinking off` to collapse it again. Output uses the same visual
-language: `▣` completion markers, inline `┃` permission dialogs with a
-highlighted input row, colored Markdown headings, bullets, inline code and
+The interactive terminal opens with a compact three-row block wordmark and a
+vertically centered welcome composer. After the first request, the welcome view
+clears and the transcript grows from the top while the active composer follows
+the latest output near the terminal bottom. Submitted requests appear once in a
+separate shaded transcript panel. Assistant replies are separated from the
+progress status and the next input. The opencode-inspired composer is a
+highlighted `┃` input panel showing the active agent and model, a placeholder on
+the empty line, a four-row dark composer with model and permission metadata on
+its bottom row, and a right-aligned shortcut footer. Shift+Tab cycles Build,
+Plan, Explore, and Review modes; Ctrl+P opens the searchable command picker.
+Press Escape in the picker to restore the current draft. Press Enter to send
+and Ctrl+Enter to add a line. User-facing
+replies and proposals stream into the terminal while they are generated. While
+the model is working, a live spinner shows the current phase. Actual tool calls
+appear as a collapsed count by category; use `/activity` to expand the latest
+group or `/activity off` to collapse it. `/tools` and `/thinking` are aliases
+for `/activity`;
+private model reasoning is not displayed or written to `response.md`. Output
+uses the same visual language: `▣` completion markers, inline `┃` permission
+dialogs with a highlighted input row, colored Markdown headings, bullets,
+inline code and
 emphasis, `✗`/`✓` stage markers, and compact task summaries; provider errors
 are shown once with their actionable reason. The default theme is `opencode`
 (warm dark palette). Use `/help` to see commands, `/theme` to list themes, and

@@ -18,17 +18,20 @@ from .theme_manager import theme_manager
 try:
     from prompt_toolkit import PromptSession
     from prompt_toolkit.completion import Completer, Completion
+    from prompt_toolkit.filters import Condition
     from prompt_toolkit.history import FileHistory
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.keys import Keys
+    from prompt_toolkit.layout import Dimension
     from prompt_toolkit.styles import Style
 except ImportError:  # pragma: no cover
-    PromptSession = FileHistory = KeyBindings = Keys = Style = None
+    PromptSession = FileHistory = KeyBindings = Keys = Dimension = Style = Condition = None
     Completer = Completion = None
 
 _session = None
 _mode = "build"
 _mode_overridden = False
+_palette_draft: tuple[str, int] | None = None
 _EMPTY_LABELS = {"", "›"}
 
 COMMANDS = (
@@ -36,10 +39,23 @@ COMMANDS = (
     "/theme",
     "/mode",
     "/thinking",
+    "/activity",
     "/status",
+    "/tools",
     "/clear",
     "/exit",
 )
+_COMMAND_CATEGORIES = {
+    "/help": "General",
+    "/theme": "Appearance",
+    "/mode": "Agent",
+    "/thinking": "Activity",
+    "/activity": "Activity",
+    "/status": "Session",
+    "/tools": "Activity",
+    "/clear": "Session",
+    "/exit": "Session",
+}
 
 
 class _SlashCommandCompleter(Completer):  # type: ignore[misc]
@@ -51,34 +67,99 @@ class _SlashCommandCompleter(Completer):  # type: ignore[misc]
             return
         for command in COMMANDS:
             if command.startswith(text):
-                yield Completion(command, start_position=-len(text))
+                yield Completion(
+                    command,
+                    start_position=-len(text),
+                    display_meta=_COMMAND_CATEGORIES.get(command, "Command"),
+                )
 
 
 def _prompt_toolbar():
-    return [
-        ("class:toolbar.mode", f" {_mode.capitalize()} "),
-        ("class:toolbar.model", f" {GROQ_MODEL}  {PERMISSION_MODE.upper()} "),
-        ("class:toolbar.hint", " ctrl+enter newline  enter send  /help "),
+    """Build the fixed-height composer panel and its right-aligned footer."""
+    width = _composer_width()
+    rail = [("class:composer-rail", "┃")]
+    spacer = rail + [("class:composer-fill", " " * (width - 1) + "\n")]
+
+    provider = " Groq"
+    permission = PERMISSION_MODE.lower()
+    effort = ""
+    try:
+        from ..config import GROQ_MODEL as _model
+        model = _model
+    except Exception:  # pragma: no cover - config always available
+        model = ""
+    fixed_width = len(_mode.capitalize()) + len(provider) + len(permission) + 12
+    model_limit = max(8, width - fixed_width)
+    if len(model) > model_limit:
+        model = model[: max(1, model_limit - 1)] + "…"
+
+    metadata = rail + [
+        ("class:composer-fill", " "),
+        ("class:composer-mode", _mode.capitalize()),
+        ("class:composer-separator", "  ·  "),
+        ("class:composer-model", model),
+        ("class:composer-provider", provider),
+        ("class:composer-separator", "  ·  "),
+        ("class:composer-permission", permission),
     ]
+    if effort:
+        metadata.append(("class:composer-separator", "  ·  "))
+        metadata.append(("class:composer-mode", effort))
+
+    metadata_width = sum(len(fragment) for _style, fragment in metadata)
+    metadata.extend(
+        [("class:composer-fill", " " * max(0, width - metadata_width)), ("", "\n")]
+    )
+
+    footer = "shift+tab agents   ctrl+p commands"
+    footer_gap = max(1, width - len(footer) - 2)
+    return (
+        spacer * 2
+        + metadata
+        + [
+            ("class:composer-footer", "~" + " " * footer_gap),
+            ("class:composer-footer-label", footer),
+            ("class:composer-footer", " "),
+        ]
+    )
+
+
+def _composer_width() -> int:
+    """Return the terminal width available inside the composer margins."""
+    width = console.width
+    if _session is not None:
+        try:
+            width = _session.app.output.get_size().columns
+        except (AttributeError, OSError, RuntimeError):
+            pass
+    return max(20, width - 2)
 
 
 def _prompt_style():
     return Style.from_dict(
         {
-            "prompt": "#eeeeee",
-            "prompt.mode": "bold #eeeeee",
-            "prompt.meta": "#808080",
-            "prompt.border": "#484848",
-            "prompt.permission": "#f5a742",
-            "prompt.danger": "#ef6c6c",
-            "prompt.input": "bold #eeeeee",
-            "placeholder": "#606060",
-            "bottom-toolbar": "bg:#101010 #808080",
-            "toolbar.mode": "bg:#f5a742 #101010 bold",
-            "toolbar.model": "#b0b0b0",
-            "toolbar.hint": "#606060",
-            "completion-menu.completion": "bg:#202020 #b0b0b0",
-            "completion-menu.completion.current": "bg:#303030 #ffffff",
+            "prompt": "bg:#0d1117 #eeeeee",
+            "prompt.mode": "bg:#0d1117 bold #eeeeee",
+            "prompt.meta": "bg:#0d1117 #8b949e",
+            "prompt.border": "#30363d",
+            "prompt.permission": "bg:#0d1117 #d29922",
+            "prompt.danger": "bg:#0d1117 #f85149",
+            "prompt.input": "bg:#0d1117 bold #eeeeee",
+            "composer-panel": "bg:#0d1117 #c9d1d9",
+            "placeholder": "bg:#0d1117 #8b949e",
+            "composer-fill": "#c9d1d9",
+            "composer-rail": "#58a6ff",
+            "composer-mode": "#58a6ff bold",
+            "composer-model": "#c9d1d9",
+            "composer-provider": "#8b949e",
+            "composer-separator": "#8b949e",
+            "composer-permission": "#d29922 bold",
+            "composer-footer": "bg:#0d1117 #8b949e",
+            "composer-footer-label": "bg:#0d1117 #eeeeee bold",
+            "completion-menu.completion": "bg:#0d1117 #c9d1d9",
+            "completion-menu.completion.current": "bg:#30363d #ffffff",
+            "completion-menu.meta.completion": "bg:#0d1117 #8b949e",
+            "completion-menu.meta.completion.current": "bg:#30363d #a0a0a0",
         }
     )
 
@@ -96,19 +177,18 @@ def _prompt_message(message: str, kind: str = "input"):
             ("class:prompt.input", " › "),
         ]
     if label and label not in _EMPTY_LABELS:
-        return [("class:prompt.border", "┃"), ("class:prompt", f" {label} ")]
+        return [("class:composer-rail", "┃"), ("class:prompt", f" {label} ")]
     return [
-        ("class:prompt.border", "┃"),
-        ("class:prompt.mode", f" {_mode.capitalize()} "),
-        ("class:prompt.meta", f" {GROQ_MODEL} "),
-        ("", "\n"),
-        ("class:prompt.border", "┃"),
-        ("class:prompt", " "),
+        ("class:composer-rail", "┃"),
+        ("class:prompt.input", " "),
     ]
 
 
 def _prompt_continuation(width, line_number, is_soft_wrap):
-    return [("class:prompt.border", "┃"), ("class:prompt", " " * max(1, width - 1))]
+    return [
+        ("class:composer-rail", "┃"),
+        ("class:prompt.input", " " * max(1, width - 1)),
+    ]
 
 
 def _prompt_placeholder(message: str):
@@ -117,8 +197,8 @@ def _prompt_placeholder(message: str):
     return None
 
 
-def _multiline_key_bindings():
-    """Bind terminal Ctrl+Enter (Control-J/LF) to insert a newline."""
+def _multiline_key_bindings(*, palette_enabled: bool = True):
+    """Bind multiline input and the optional Ctrl+P command picker."""
     if KeyBindings is None:
         return None
     bindings = KeyBindings()
@@ -126,6 +206,37 @@ def _multiline_key_bindings():
     @bindings.add(Keys.ControlJ)
     def _insert_newline(event) -> None:
         event.current_buffer.insert_text("\n")
+
+    if palette_enabled:
+        @bindings.add(Keys.BackTab)
+        def _cycle_agent_mode(event) -> None:
+            global _mode, _mode_overridden
+            modes = ("build", "plan", "explore", "review")
+            _mode = modes[(modes.index(_mode) + 1) % len(modes)]
+            _mode_overridden = True
+            event.app.invalidate()
+
+    if palette_enabled:
+        @bindings.add(Keys.ControlP)
+        def _open_command_palette(event) -> None:
+            global _palette_draft
+            buffer = event.current_buffer
+            if _palette_draft is None:
+                _palette_draft = (buffer.text, buffer.cursor_position)
+            buffer.text = "/"
+            buffer.cursor_position = 1
+            buffer.start_completion(select_first=True)
+
+        @bindings.add(
+            Keys.Escape, filter=Condition(lambda: _palette_draft is not None)
+        )
+        def _close_command_palette(event) -> None:
+            global _palette_draft
+            text, cursor_position = _palette_draft
+            buffer = event.current_buffer
+            buffer.text = text
+            buffer.cursor_position = min(cursor_position, len(text))
+            _palette_draft = None
 
     return bindings
 
@@ -168,6 +279,15 @@ def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
             history = None
         try:
             _session = PromptSession(history=history, style=_prompt_style())
+            composer_width = Dimension.exact(_composer_width())
+            for window in _session.layout.find_all_windows():
+                control = window.content
+                if getattr(control, "buffer", None) is _session.default_buffer:
+                    window.style = "class:composer-panel"
+                    window.width = composer_width
+                elif window.style == "class:bottom-toolbar":
+                    window.style = "class:composer-panel"
+                    window.width = composer_width
         except Exception:
             # Some embedded terminals report TTY input without exposing a usable
             # native console. Fall back to ordinary input in that case.
@@ -175,8 +295,8 @@ def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
     is_main = message.strip() in _EMPTY_LABELS
     options = {
         "multiline": False,
-        "key_bindings": _multiline_key_bindings(),
-        "bottom_toolbar": _prompt_toolbar(),
+        "key_bindings": _multiline_key_bindings(palette_enabled=is_main),
+        "bottom_toolbar": _prompt_toolbar if is_main else None,
         "placeholder": _prompt_placeholder(message),
         "prompt_continuation": _prompt_continuation,
     }
@@ -184,10 +304,17 @@ def prompt_input(message: str, *, input_fn=None, kind: str = "input") -> str:
         options["completer"] = _SlashCommandCompleter()
         options["complete_while_typing"] = True
     try:
-        return _session.prompt(_prompt_message(message, kind), **options)
+        # The submitted request is rendered once in the framed transcript;
+        # approvals keep their question visible after the answer is entered.
+        _session.erase_when_done = is_main
+        result = _session.prompt(_prompt_message(message, kind), **options)
+        return result
     except KeyboardInterrupt:
         console.print(Text("\nInput cancelled.", style="warning"))
         return ""
+    finally:
+        global _palette_draft
+        _palette_draft = None
 
 
 @dataclass(frozen=True)
@@ -208,10 +335,13 @@ def parse_command(value: str):
 
 def command_help() -> str:
     return (
+        "Ctrl+P  search commands; Esc restores the current draft\n"
         "/help      show this command list\n"
         "/theme     list themes, or switch with /theme <name>\n"
         "/mode      show mode, or switch build | plan | explore | review\n"
-        "/thinking  toggle the model thinking drawer (on | off)\n"
+        "/thinking  alias for safe /activity details\n"
+        "/activity  show or hide observable tool activity\n"
+        "/tools     alias for /activity\n"
         "/status    show the current session state\n"
         "/clear     clear the terminal\n"
         "/exit      leave HashCode"
