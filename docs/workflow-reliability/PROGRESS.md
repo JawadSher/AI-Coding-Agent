@@ -9,7 +9,7 @@ Last updated: 2026-12-18
 | T-001 | Phase 1: Remove legacy `response.md` transcript logging | `DONE` | 2026-12-18 | Removed `response_log.py`, config path, all writes/reset calls, UI/docs/test references; added regression tests. Full suite: 335 passed, 5 pre-existing `test_ui` failures (also fail at HEAD `36ae1a0`), 2 skipped. |
 | T-002 | Explicit workflow outcomes and bounded loop fallback | `DONE` | 2026-12-18 | Added typed loop/proposal/apply outcomes; routed every outcome without parsing display status; stopped no-change loops terminate without proposal/edit LLM calls and stopped changed loops validate. Targeted 153 tests passed; full suite 353 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-003 | Reset per-task workflow state safely between sub-tasks | `DONE` | 2026-12-18 | Centralized task defaults/reset in `state.py`; CLI and `prepare_next_task` now share model-derived defaults; clears `dependency_info`/`target_file` and all other per-task fields while preserving documented session fields. Added 7 tests; full suite 358 passed, same 5 baseline `test_ui` failures, 2 skipped. |
-| T-004 | Session-safe event logging and non-fatal diagnostics | `PENDING` | — | Depends on T-003. |
+| T-004 | Session-safe event logging and non-fatal diagnostics | `DONE` | 2026-12-18 | Kept shared `events.jsonl` append-only with `run_id`/`session_id` attribution, `run_started` markers, locked atomic line writes, hardened `read_events`, and first-failure stderr/status diagnostics. Added 7 tests; targeted 120 + packaging 6 passed; full suite 365 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-005 | Wire retry configuration and emit retry metadata | `PENDING` | — | Depends on T-004. |
 | T-006 | Resolve `@mentions` against the approved project directory | `PENDING` | — | Depends on T-005. |
 | T-007 | Bound classic proposal and operation-generation prompts | `PENDING` | — | Depends on T-006. |
@@ -129,7 +129,50 @@ Last updated: 2026-12-18
 - Added ADR-008 and updated `docs/architecture.md`, `FINDINGS.md` mapping,
   `TEST_MATRIX.md`, `PROGRESS.md`, and `SESSION_HANDOFF.md`.
 
+### 2026-12-18 — T-004 (DONE)
+
+- Findings F-002 and F-009 mapped to T-004 and completed.
+- Implementation completed:
+  - retained the documented shared `events.jsonl` as an append-only JSONL log;
+    `reset_events()` now assigns a fresh `run_id` and appends a `run_started`
+    marker instead of truncating prior or concurrent runs;
+  - added per-record `run_id` attribution (assigned per context when needed)
+    alongside active `session_id`, plus `current_run_id()` and
+    `last_logging_error()` status helpers;
+  - serialized full-line writes with a process thread lock and a cross-process
+    file lock (Windows `msvcrt` / POSIX `fcntl`) around unbuffered binary
+    append, checking short writes;
+  - caught serialization/redaction/write failures inside `emit_event`; the first
+    failure records a diagnostic in `last_logging_error()` and prints one
+    non-fatal stderr warning, while later failures remain silent and never
+    raise into the agent loop;
+  - hardened `read_events()` with per-line UTF-8 decoding and JSON parsing that
+    skips blank, malformed, non-object, and invalid-UTF-8 lines and returns an
+    empty list on read errors;
+  - updated config/nodes comments and README event-log documentation;
+  - added `tests/test_event_logging.py` (7 tests) covering append-only run
+    retention, concurrent threaded and cross-process writers, malformed log
+    parsing, simulated read-only/directory failures, single-warning status, and
+    successful logging; extended `tests/test_packaging.py` installed-startup
+    check to parse JSONL and assert `run_id` attribution with no warning.
+- Verification:
+  - `uv run python -m unittest tests.test_event_logging tests.test_observability -v`:
+    Ran 15 tests — OK (3.758s).
+  - Combined targeted suites (`test_agent_modes`, `test_event_logging`,
+    `test_observability`, `test_llm_output`, `test_workflow_outcomes`,
+    `test_task_state_reset`, `test_cli_loop`, `test_architecture`,
+    `test_conversation_routing`, `test_validation_loop`, `test_file_safety`):
+    Ran 120 tests — OK (11.153s, skipped=2).
+  - `uv run python -m unittest tests.test_packaging -v`: Ran 6 tests — OK
+    (22.019s).
+  - `uv run python -m unittest discover -s tests`: Ran 372 tests in 55.227s —
+    FAILED (failures=5, skipped=2); 365 passed. The only 5 failures are the
+    same pre-existing `tests/test_ui.py` baseline failures; all non-UI suites
+    pass.
+- Added ADR-009 and updated README, `FINDINGS.md` mapping, `TEST_MATRIX.md`,
+  `PROGRESS.md`, and `SESSION_HANDOFF.md`.
+
 ## Next task
 
-**T-004 — Session-safe event logging and non-fatal diagnostics** (`PENDING`).
-Do not start it in the T-003 session.
+**T-005 — Wire retry configuration and emit retry metadata** (`PENDING`).
+Do not start it in the T-004 session.

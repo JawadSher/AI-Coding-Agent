@@ -123,3 +123,23 @@ Status legend: `Accepted`, `Proposed`, `Superseded`.
   explicitly added to the session inventory. Clearing `dependency_info` per
   task removes `target_file` and stale discovery entries while the journal,
   session allowlist, modes, and pending queue persist as intended.
+
+## ADR-009 — Event log is append-only and attributed by session and run
+
+- **Status:** Accepted (2026-12-18, Task T-004)
+- **Context:** All tasks and concurrent processes shared one `events.jsonl`, and
+  `reset_events()` truncated it at every task start, wiping prior or concurrent
+  events. Logging failures were swallowed silently, leaving observability
+  absent with no operator feedback.
+- **Decision:** Retain the documented `events.jsonl` path as a shared
+  append-only JSONL log. Each full record is appended under a thread and
+  cross-process file lock without truncation. `reset_events()` assigns a fresh
+  `run_id` and appends a `run_started` marker; every event carries `run_id` and,
+  when active, `session_id`. `read_events()` tolerates blank, malformed,
+  non-object, and invalid-UTF-8 lines. The first write/serialization failure is
+  captured in `last_logging_error()` and printed once to stderr; later failures
+  are ignored without raising into the agent loop.
+- **Consequences:** Concurrent and sequential tasks remain readable and
+  attributable; earlier runs are preserved until an operator archives or
+  removes the file. A read-only or unavailable log location does not crash the
+  agent, and operators receive one clear warning per process.

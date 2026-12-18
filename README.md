@@ -49,7 +49,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Intent-aware routing: casual conversation (`hi`, `how are you?`, `thanks`, capability questions, general questions with no project reference) is answered directly without project discovery, approval prompts, or tool calls
 - Direct answer completion: when the dynamic loop answers without changing files in Build mode, the answer is reported without extra proposal/approval LLM calls
 - Streaming Groq responses in the terminal
-- Structured JSONL event log (`events.jsonl`) for tool calls, permission decisions, and approvals; no prompt/response transcript file is written
+- Structured append-only JSONL event log (`events.jsonl`) with session/run attribution for tool calls, permission decisions, approvals, and task boundaries; no prompt/response transcript file is written
 - One-time human approval per run
 - Centralized permission and approval engine (`permissions/`: `allow` / `ask` / `deny` decisions, `ask` / `auto` / `readonly` modes, configurable rules, secret-file and protected-path denials, saved rules, session approvals)
 - Agent modes (`build` / `plan` / `explore` / `review`) enforced in the permission engine and runtime, with mode-specific tool surfaces and read-only restrictions
@@ -697,7 +697,7 @@ Context is assembled by [context/](/D:/Coding-Agent/src/coding_agent/context) wi
 
 ### Events Log
 
-Every meaningful step is appended as JSON to `events.jsonl` (cleared per task, git-ignored) for inspection and replay. Events carry a timestamp, a `type`, and the active `session_id` (the CLI `thread_id` or the runtime session ID) so runs and tasks can be distinguished.
+Every meaningful step is appended as JSON to `events.jsonl` (append-only and git-ignored) for inspection and replay. Starting a task adds a `run_started` marker instead of truncating earlier events, so interleaved tasks and concurrent processes retain one another's logs. Events carry a timestamp, a `type`, a `run_id`, and the active `session_id` (the CLI `thread_id` or the runtime session ID) so runs and tasks can be distinguished. Each line is written atomically under a lock; if logging fails (for example a read-only directory), the agent continues and reports one non-fatal warning to stderr.
 
 The lifecycle is covered end to end:
 
@@ -765,11 +765,15 @@ passed into later prompts so each step knows which files, errors, operations,
 approvals, and validations have already completed.
 
 Persistent run diagnostics live in the structured [`events.jsonl`](events.jsonl)
-log (cleared per task, locally generated, and git-ignored in this repository),
-which records observable metadata such as request intent, LLM request/response
-sizes, tool calls, permission decisions, approvals, validation outcomes, and
-final reports. Full prompts, full model replies, file contents, and private
-model reasoning are never written to it.
+log (append-only across tasks and sessions, locally generated, and git-ignored
+in this repository), which records observable metadata such as request intent,
+LLM request/response sizes, tool calls, permission decisions, approvals,
+validation outcomes, and final reports. `run_id`/`session_id` fields and
+`run_started` markers keep concurrent or interleaved runs attributable without
+truncating prior events. A non-writable log location is non-fatal: the first
+failure produces one stderr warning and logging is skipped thereafter. Full
+prompts, full model replies, file contents, and private model reasoning are
+never written to it.
 
 ---
 

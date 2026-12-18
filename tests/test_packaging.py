@@ -8,6 +8,7 @@ call a paid LLM API.
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -228,7 +229,23 @@ class InstalledToolTests(unittest.TestCase):
             msg=launched.stdout[-2000:] + launched.stderr[-2000:],
         )
         self.assertFalse((launch_dir / "response.md").exists())
-        self.assertTrue((launch_dir / "events.jsonl").is_file())
+        events_path = launch_dir / "events.jsonl"
+        self.assertTrue(events_path.is_file())
+        event_lines = [
+            json.loads(line)
+            for line in events_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertTrue(event_lines)
+        self.assertTrue(
+            all(
+                isinstance(event, dict)
+                and event.get("type")
+                and event.get("run_id")
+                for event in event_lines
+            )
+        )
+        self.assertNotIn("event logging failed", launched.stderr.lower())
 
     def test_installed_config_precedence_and_packaged_runtime_assets(self) -> None:
         self.assertTrue(self.tool_python.is_file(), self.tool_python)

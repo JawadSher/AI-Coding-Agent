@@ -75,7 +75,9 @@ MAX_RETRIES: int = 5
 # never written inside the isolated tool environment.
 PROJECT_ROOT: Path = runtime_data_root()
 
-# Structured JSONL event log (one JSON object per line).
+# Structured JSONL event log (one JSON object per line). The file is shared
+# append-only across tasks/sessions; reset_events() appends run markers instead
+# of truncating prior or concurrent runs.
 EVENTS_LOG_PATH: Path = PROJECT_ROOT / "events.jsonl"
 
 # Debug mode: emit extra observable decision metadata (offered tools, selected

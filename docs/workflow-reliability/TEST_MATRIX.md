@@ -1,10 +1,46 @@
 # Test Matrix
 
-Last updated: 2026-12-18 (after T-003)
+Last updated: 2026-12-18 (after T-004)
 
 ## Latest execution results
 
-### Full suite (T-003, latest)
+### Full suite (T-004, latest)
+
+Command:
+
+```bash
+uv run python -m unittest discover -s tests
+```
+
+Result: **Ran 372 tests in 55.227s — FAILED (failures=5, skipped=2)**.
+365 tests passed. The only 5 failures are the same pre-existing
+`tests/test_ui.py` baseline failures:
+
+- `PromptTests.test_composer_rows_are_responsive_and_capped`
+- `PromptTests.test_composer_window_stays_content_sized_and_centered`
+- `PromptTests.test_main_composer_frame_and_slash_completion`
+- `PromptTests.test_terminal_enter_submits_and_control_enter_inserts_newline`
+- `RenderTests.test_header_shows_exit_options_and_commands`
+
+All non-UI suites pass, including the 7 new tests in
+`tests/test_event_logging.py` and the updated installed-startup check in
+`tests/test_packaging.py`.
+
+### Targeted checks (T-004)
+
+- `uv run python -m unittest tests.test_event_logging tests.test_observability -v`
+  → **OK** (15 tests, 3.758s).
+- Combined targeted run of `tests.test_agent_modes`, `tests.test_event_logging`,
+  `tests.test_observability`, `tests.test_llm_output`,
+  `tests.test_workflow_outcomes`, `tests.test_task_state_reset`,
+  `tests.test_cli_loop`, `tests.test_architecture`,
+  `tests.test_conversation_routing`, `tests.test_validation_loop`, and
+  `tests.test_file_safety` → **OK** (120 tests, 11.153s, 2 skipped).
+- `uv run python -m unittest tests.test_packaging -v` → **OK** (6 tests,
+  22.019s), including installed CLI startup event-log parsing and no-warning
+  verification.
+
+### Full suite (T-003, historical)
 
 Command:
 
@@ -25,7 +61,7 @@ Result: **Ran 365 tests in 52.029s — FAILED (failures=5, skipped=2)**.
 All non-UI suites pass, including the 7 new tests in
 `tests/test_task_state_reset.py`.
 
-### Targeted checks (T-003)
+### Targeted checks (T-003, historical)
 
 - `uv run python -m unittest tests.test_task_state_reset -v` → **OK**
   (7 tests, 0.714s).
@@ -172,13 +208,26 @@ pre-existing console/terminal-width environment failures, unrelated to T-001.
 | T3-06 | CLI initial-state mutable containers are fresh per task | `InitialStateTests::test_cli_initial_state_has_independent_mutable_containers` | Mutating first state does not leak into second | Pass |
 | T3-07 | Full graph across two sub-tasks resets stale target/discovery, preserves session allowlist/journal summary, and runs each task's loop | `MultiTaskGraphTests::test_full_graph_second_subtask_has_no_stale_target_or_discovery` | Second task `target_file`/`input_category` absent; session allowlist and change summary persist; 3 tool requests, 0 chat calls | Pass |
 
+## T-004 behavior coverage (new/changed)
+
+| ID | Behavior / requirement | Test location | Expected | Status |
+|---|---|---|---|---|
+| T4-01 | Starting a task appends `run_started` markers with stable `run_id` and preserves prior unrelated events | `tests/test_event_logging.py::SessionSafeEventLogTests::test_reset_appends_run_markers_without_truncating_prior_events` | Prior line untouched; markers and task events retain correct run IDs; second run distinct | Pass |
+| T4-02 | Concurrent threaded tasks append complete lines attributable to session/run | `SessionSafeEventLogTests::test_concurrent_threads_keep_complete_attributed_lines` | 6 sessions × (marker + 25 events), all payloads intact and attributed | Pass |
+| T4-03 | Concurrent processes append without clobbering or interleaving lines | `SessionSafeEventLogTests::test_concurrent_processes_append_without_clobbering_or_interleaving` | 2 processes × (marker + 20 events), complete JSON and correct run/session IDs | Pass |
+| T4-04 | `read_events()` skips blanks, malformed JSON, non-object JSON, invalid UTF-8, and read errors | `SessionSafeEventLogTests::test_read_events_skips_blank_malformed_and_non_object_lines` | Only valid dict events returned; missing path/directory return empty | Pass |
+| T4-05 | Read-only log directory failure does not raise; first failure warns once and exposes status | `SessionSafeEventLogTests::test_readonly_log_failure_warns_once_and_exposes_status` | One stderr warning, `last_logging_error()` populated, no field leak, repeated failures quiet | Pass |
+| T4-06 | Log path that is a directory fails non-fatally with one warning | `SessionSafeEventLogTests::test_log_path_directory_failure_is_nonfatal` | No exception; one warning; empty reads | Pass |
+| T4-07 | Successful logging leaves diagnostic status empty | `SessionSafeEventLogTests::test_successful_logging_leaves_diagnostic_status_empty` | Log created and `last_logging_error()` remains `None` | Pass |
+| T4-08 | Installed CLI startup produces parseable attributed JSONL and no logging warning | `tests/test_packaging.py::InstalledToolTests::test_installed_version_help_and_startup_from_any_directory` | `events.jsonl` contains objects with `type` and `run_id`; stderr has no logging warning | Pass |
+
 ## Future task coverage (planned)
 
 | Task | Required new tests | Status |
 |---|---|---|
 | T-002 | Explicit route per loop/proposal/apply outcome; no extra solution/edit LLM calls after stopped loop with no changes; all modes | `DONE` (T2-01 through T2-17) |
 | T-003 | Multi-sub-task stale `dependency_info`/target_file regression; session-wide fields preserved | `DONE` (T3-01 through T3-07) |
-| T-004 | Concurrent/session event retention; read-only log failure non-fatal diagnostic | `PENDING` |
+| T-004 | Concurrent/session event retention; read-only log failure non-fatal diagnostic | `DONE` (T4-01 through T4-08) |
 | T-005 | `MAX_RETRIES` wiring; LLM retry metadata events on transient success/exhaustion | `PENDING` |
 | T-006 | Mentions resolved from different cwd against target project; boundary/secret skips | `PENDING` |
 | T-007 | Oversized inputs to operation-generation prompt stay within budget with truncation marker | `PENDING` |

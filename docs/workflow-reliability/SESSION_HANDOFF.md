@@ -1,78 +1,78 @@
 # Session Handoff
 
 - Date: 2026-12-18
-- Completed task: **T-003 — Reset per-task workflow state safely between sub-tasks**
+- Completed task: **T-004 — Session-safe event logging and non-fatal diagnostics**
 - Task status: `DONE`
-- Next task ID (not started): **T-004**
+- Next task ID (not started): **T-005**
 
 ## Completed this session
 
-- Implemented only T-003 (finding F-003); T-001 and T-002 remain `DONE`,
-  T-004 through T-007 remain `PENDING`.
-- Added an authoritative `AgentState` field inventory in `state.py`:
-  - `SESSION_SCOPED_FIELDS` preserves only:
-    - session configuration/permissions: `agent_mode`, `permission_mode`,
-      `max_retries`, `session_allowlist`;
-    - session rollback journal: `change_journal`, `change_summary`;
-    - remaining sub-task queue: `pending_tasks`.
-  - `TASK_SCOPED_FIELDS` is computed as every other `AgentState` field.
-  - Added `initial_task_state()` to build CLI initial dictionaries from model
-    defaults and `reset_task_state()` to reset every per-task field in place
-    from a fresh model instance.
-- Centralized state construction:
-  - `cli.create_initial_state()` now calls `initial_task_state(...)` with
-    configured `permission_mode`/`agent_mode` instead of duplicating defaults.
-  - `nodes.prepare_next_task()` now calls `reset_task_state()` instead of a
-    manual reset list, then sets the next task request, status, and boundary
-    summary.
-  - `dependency_info` (including `target_file` and stale discovery entries)
-    and all other per-task state are cleared between sub-tasks.
-  - Classified `created_files`, `rejected_operations`, and
-    `skipped_operations` as per-task fields and reset them; session change
-    history remains in `change_journal`/`change_summary`.
-- Added `tests/test_task_state_reset.py` (7 tests):
-  - field inventory coverage and exact session-scoped set;
-  - exhaustive per-task reset with session object preservation;
-  - `prepare_next_task()` stale `dependency_info`/task-state regression;
-  - multi-sub-task validation loop (`route_after_validate` →
-    `prepare_next_task` → `inspect_project`) proving no inherited target file
-    or discovery entries;
-  - CLI initial-state model-default coverage and independent mutable
-    containers;
-  - full-graph two-sub-task test proving stale `target_file`/`input_category`
-    do not leak, session allowlist/change summary persist, and loop LLM calls
-    stay bounded.
-- Added ADR-008 and updated `PROGRESS.md`, `FINDINGS.md` mapping,
-  `TEST_MATRIX.md`, and this handoff.
+- Implemented only T-004 (findings F-002 and F-009); T-001 through T-003
+  remain `DONE`, T-005 through T-007 remain `PENDING`.
+- Kept the documented shared `events.jsonl` path as an append-only JSONL log:
+  - `reset_events()` now creates a fresh `run_id`, stores it in context, and
+    appends a `run_started` marker instead of truncating the file;
+  - events carry `run_id` (auto-assigned per context when no run was started)
+    and the active `session_id`, keeping concurrent/interleaved tasks
+    attributable;
+  - full lines are appended under a thread lock plus a cross-process file lock
+    (Windows `msvcrt` / POSIX `fcntl`) using unbuffered binary append and a
+    short-write check;
+  - added `current_run_id()` and `last_logging_error()` status helpers while
+    preserving existing session-ID APIs.
+- Made logging failures non-fatal and observable:
+  - `emit_event` catches serialization/redaction/write exceptions and never
+    raises into the agent loop;
+  - the first failure is recorded in `last_logging_error()` and printed once to
+    stderr; subsequent failures stay quiet for the process.
+- Hardened `read_events()` with per-line UTF-8 decoding and JSON parsing:
+  blank lines, malformed JSON, non-object JSON, and invalid UTF-8 are skipped;
+  read errors return an empty list.
+- Updated README event-log documentation, config/nodes comments, and ADR-009.
+- Added `tests/test_event_logging.py` (7 tests):
+  - reset run markers preserve prior/unrelated events and produce distinct runs;
+  - concurrent threads append complete attributed lines;
+  - concurrent OS processes append without clobbering or interleaving;
+  - `read_events()` parsing/error tolerance;
+  - simulated read-only failure warns once, exposes status, leaks no fields,
+    and does not raise;
+  - log path that is a directory is non-fatal;
+  - successful logging leaves diagnostic status empty.
+- Extended `tests/test_packaging.py` installed-startup check to verify emitted
+  JSONL records are valid objects with `type`/`run_id` and no logging warning.
 
 ## Files changed
 
 Modified:
-- `src/coding_agent/state.py`
-- `src/coding_agent/cli.py`
+- `src/coding_agent/events.py`
+- `src/coding_agent/config.py`
 - `src/coding_agent/graph/nodes.py`
-- `docs/workflow-reliability/PROGRESS.md`
+- `tests/test_packaging.py`
+- `README.md`
+- `docs/workflow-reliability/ARCHITECTURE_DECISIONS.md`
 - `docs/workflow-reliability/FINDINGS.md`
+- `docs/workflow-reliability/PROGRESS.md`
 - `docs/workflow-reliability/TEST_MATRIX.md`
 - `docs/workflow-reliability/SESSION_HANDOFF.md`
-- `docs/workflow-reliability/ARCHITECTURE_DECISIONS.md`
-- `docs/architecture.md` (state inventory/helper note)
 
 Created:
-- `tests/test_task_state_reset.py`
+- `tests/test_event_logging.py`
 
-No earlier task files were reverted; T-004 was not started.
+No earlier task files were reverted; T-005 was not started.
 
 ## Tests executed and actual results
 
-1. `uv run python -m unittest tests.test_task_state_reset -v`
-   - **OK — Ran 7 tests in 0.714s.**
+1. `uv run python -m unittest tests.test_event_logging tests.test_observability -v`
+   - **OK — Ran 15 tests in 3.758s.**
 2. Combined targeted run:
-   `uv run python -m unittest tests.test_task_state_reset tests.test_validation_loop tests.test_agent_modes tests.test_workflow_outcomes tests.test_file_safety tests.test_cli_loop tests.test_verification tests.test_observability tests.test_architecture tests.test_conversation_routing tests.test_context_engineering tests.test_target_file_extraction`
-   - **OK — Ran 138 tests in 8.619s (skipped=2).**
-3. `uv run python -m unittest discover -s tests`
-   - **Ran 365 tests in 52.029s — FAILED (failures=5, skipped=2)**;
-     358 passed.
+   `uv run python -m unittest tests.test_agent_modes tests.test_event_logging tests.test_observability tests.test_llm_output tests.test_workflow_outcomes tests.test_task_state_reset tests.test_cli_loop tests.test_architecture tests.test_conversation_routing tests.test_validation_loop tests.test_file_safety -v`
+   - **OK — Ran 120 tests in 11.153s (skipped=2).**
+3. `uv run python -m unittest tests.test_packaging -v`
+   - **OK — Ran 6 tests in 22.019s**
+   - Includes isolated wheel build/install and installed CLI startup checks.
+4. `uv run python -m unittest discover -s tests`
+   - **Ran 372 tests in 55.227s — FAILED (failures=5, skipped=2)**;
+     365 passed.
    - The 5 failures are only the pre-existing `tests/test_ui.py` baseline
      failures (`test_composer_rows_are_responsive_and_capped`,
      `test_composer_window_stays_content_sized_and_centered`,
@@ -84,17 +84,17 @@ No earlier task files were reverted; T-004 was not started.
 ## Remaining issues / follow-ups
 
 - Pre-existing `tests/test_ui.py` console/terminal-width failures (5) in this
-  non-console environment; unrelated to T-003, not addressed.
-- Existing custom-order global prompt-mode pollution if `test_cli_loop` runs
-  before `test_agent_modes`; discover order is unaffected.
+  non-console environment; unrelated to T-004, not addressed.
+- Existing custom-order global prompt-mode pollution: running CLI/observability
+  suites before `test_agent_modes` in a custom order can fail mode tests;
+  full discover order is unaffected.
 - Open findings for later tasks:
-  - F-002/F-009 (session-safe event retention and non-fatal diagnostics) → T-004
   - F-006/F-008 (retry config/observability) → T-005
   - F-007 (`@mention` base dir) → T-006
   - F-011 (unbounded operation prompt) → T-007
 
 ## Next task
 
-**T-004 — Session-safe event logging and non-fatal diagnostics** (`PENDING`).
-Do not start it in the T-003 session. Review `IMPLEMENTATION_PLAN.md` and
+**T-005 — Wire retry configuration and emit retry metadata** (`PENDING`).
+Do not start it in the T-004 session. Review `IMPLEMENTATION_PLAN.md` and
 `FINDINGS.md` before beginning in a new session.

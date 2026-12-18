@@ -359,8 +359,8 @@ def user_input(state: AgentState) -> AgentState:
         state.execution_status = "exited"
         return state
 
-    # Start logging only after a real task is entered. Resetting before input
-    # erases the previous task's event log when the next input is just "q".
+    # Start a fresh run segment only after a real task is entered. reset_events
+    # appends a run marker and never truncates prior tasks or concurrent runs.
     reset_events()
     reset_thinking()
     begin_conversation()
