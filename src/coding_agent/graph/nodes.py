@@ -36,8 +36,13 @@ from ..permissions import (
     ApprovalRequest,
     PermissionPolicy,
 )
-from ..runtime.agent_loop import run_agent_loop
-from ..state import AgentState
+from ..runtime.agent_loop import AgentLoopStatus, run_agent_loop
+from ..state import (
+    AgentLoopOutcome,
+    AgentState,
+    ApplyOutcome,
+    ProposalOutcome,
+)
 from ..tools import edit_ops, file_ops, terminal, web
 from ..verification import verify_changes
 from ..tools.change_tracker import ChangeJournal
@@ -824,10 +829,14 @@ def agent_loop(state: AgentState) -> AgentState:
 
     The curated starter tools (reads, targeted edits, tests, and commands) are
     offered to the model. Every call is schema-validated, classified by the
-    permission policy (allow / ask / deny), and executed by the runtime. If the
-    loop makes no file changes, the classic proposal flow remains the fallback.
+    permission policy (allow / ask / deny), and executed by the runtime. The
+    node records an explicit outcome for routing: completed answers and
+    no-change safeguard stops are reported directly, while the classic
+    proposal flow remains the fallback when the loop was skipped or needs a
+    proposal in a non-build mode.
     """
     if not AGENT_LOOP_ENABLED:
+        state.agent_loop_outcome = AgentLoopOutcome.SKIPPED.value
         state.execution_status = "agent_loop_skipped"
         return state
 
@@ -841,6 +850,7 @@ def agent_loop(state: AgentState) -> AgentState:
     try:
         llm = LLMClient()
     except Exception as exc:  # noqa: BLE001
+        state.agent_loop_outcome = AgentLoopOutcome.FAILED.value
         state.execution_status = f"agent_loop_failed: {summarize_llm_error(exc)}"
         return state
 
@@ -934,29 +944,67 @@ def agent_loop(state: AgentState) -> AgentState:
             f"Agent loop had {len(result.denials)} denied/rejected tool call(s).",
         )
 
-    if result.status == "llm_error":
+    if result.status in {
+        AgentLoopStatus.LLM_ERROR,
+        AgentLoopStatus.INVALID_RESPONSE,
+    }:
+        state.agent_loop_outcome = AgentLoopOutcome.FAILED.value
         emit_event("agent_loop_error", error=result.error, step=result.steps)
         state.execution_status = f"agent_loop_failed: {result.error}"
-    elif result.status == "max_steps":
+    elif result.status == AgentLoopStatus.MAX_STEPS:
+        state.agent_loop_outcome = AgentLoopOutcome.LIMIT.value
         state.execution_status = "agent_loop_limit"
         append_task_summary(
             state,
-            "Agent loop reached its step limit; falling back to the planning flow.",
+            "Agent loop reached its step limit; partial findings reported "
+            "without automatic fallback.",
         )
-    elif result.status == "doom_loop":
+    elif result.status == AgentLoopStatus.DOOM_LOOP:
+        state.agent_loop_outcome = AgentLoopOutcome.DOOM_LOOP.value
         state.execution_status = "agent_loop_doom_loop"
         append_task_summary(
             state,
-            "Agent loop stopped repeated tool calls; falling back to the planning flow.",
+            "Agent loop stopped repeated tool calls; partial findings reported "
+            "without automatic fallback.",
         )
-    elif result.status == "cancelled":
+    elif result.status == AgentLoopStatus.CANCELLED:
+        state.agent_loop_outcome = AgentLoopOutcome.CANCELLED.value
         state.execution_status = "agent_loop_cancelled"
-    else:
+        append_task_summary(
+            state,
+            "Agent loop was cancelled; partial findings reported without "
+            "automatic fallback.",
+        )
+    elif result.status == AgentLoopStatus.COMPLETE:
+        state.agent_loop_outcome = AgentLoopOutcome.COMPLETED.value
         state.execution_status = "agent_loop_complete"
+    else:
+        state.agent_loop_outcome = AgentLoopOutcome.FAILED.value
+        detail = result.error or f"unexpected loop status {result.status}"
+        emit_event("agent_loop_error", error=detail, step=result.steps)
+        state.execution_status = f"agent_loop_failed: {detail}"
+
+    if (
+        state.agent_loop_outcome
+        in {
+            AgentLoopOutcome.LIMIT.value,
+            AgentLoopOutcome.DOOM_LOOP.value,
+            AgentLoopOutcome.CANCELLED.value,
+        }
+        and not state.agent_findings.strip()
+        and result.error
+    ):
+        state.agent_findings = (
+            f"Agent loop stopped before completion: {result.error}"
+        )
 
     emit_event(
         "agent_loop_complete",
-        status=result.status,
+        status=(
+            result.status.value
+            if isinstance(result.status, AgentLoopStatus)
+            else str(result.status)
+        ),
         steps=result.steps,
         tool_calls=result.tool_calls,
         modified_files=list(result.modified_files),
@@ -970,6 +1018,7 @@ def agent_loop(state: AgentState) -> AgentState:
 def propose_solution(state: AgentState) -> AgentState:
     """Propose a solution based on gathered information."""
     status("Preparing a focused response", "running")
+    state.proposal_outcome = ProposalOutcome.PENDING.value
     mode = get_mode(state.agent_mode)
     state.agent_mode = mode.name
     target_file = state.dependency_info.get("target_file") or state.current_file
@@ -1072,9 +1121,11 @@ def propose_solution(state: AgentState) -> AgentState:
     except Exception as exc:  # noqa: BLE001
         detail = summarize_llm_error(exc)
         state.proposed_changes = f"Proposal generation failed: {detail}"
+        state.proposal_outcome = ProposalOutcome.FAILED.value
         state.execution_status = f"proposal_failed: {detail}"
         return state
 
+    state.proposal_outcome = ProposalOutcome.PROPOSED.value
     state.execution_status = "solution_proposed"
     append_task_summary(
         state,
@@ -1587,19 +1638,23 @@ def generate_edit_operations(state: AgentState) -> list[dict[str, Any]]:
 
 def apply_changes(state: AgentState) -> AgentState:
     """Apply the approved changes using targeted file edits."""
+    state.apply_outcome = ApplyOutcome.PENDING.value
     mode = get_mode(state.agent_mode)
     if not mode.allows_writes:
         state.agent_mode = mode.name
+        state.apply_outcome = ApplyOutcome.READ_ONLY.value
         state.execution_status = f"{mode.name}_mode_read_only"
         append_task_summary(state, mode_denial_reason(mode.name))
         return state
     if state.approval_status != "approved":
+        state.apply_outcome = ApplyOutcome.NOT_APPROVED.value
         state.execution_status = "changes_not_approved"
         return state
 
     project_dir = state.project_directory or str(Path.cwd())
     operations = state.approved_operations
     if not operations:
+        state.apply_outcome = ApplyOutcome.ALREADY_APPLIED.value
         state.execution_status = "changes_already_applied"
         state.validation_status = "passed"
         return state
@@ -1714,6 +1769,7 @@ def apply_changes(state: AgentState) -> AgentState:
                         state.created_files.append(path_part)
             else:
                 operation_failed = True
+                state.apply_outcome = ApplyOutcome.FAILED.value
                 state.execution_status = f"apply_error: {result.get('error')}"
                 skipped = f"{op} {path_part}: {result.get('error')}"
                 if skipped not in state.skipped_operations:
@@ -1765,6 +1821,7 @@ def apply_changes(state: AgentState) -> AgentState:
                 )
         return state
 
+    state.apply_outcome = ApplyOutcome.APPLIED.value
     state.execution_status = "changes_applied"
     append_task_summary(
         state,
@@ -2015,6 +2072,9 @@ def prepare_next_task(state: AgentState) -> AgentState:
     state.tests_status = "not_run"
     state.lint_status = "not_configured"
     state.lint_results = ""
+    state.agent_loop_outcome = AgentLoopOutcome.PENDING.value
+    state.proposal_outcome = ProposalOutcome.PENDING.value
+    state.apply_outcome = ApplyOutcome.PENDING.value
     state.execution_status = "running_next_task"
     append_task_summary(
         state,

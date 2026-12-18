@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from ..modes import mode_allows_writes
-from ..state import AgentState
+from ..state import (
+    AgentLoopOutcome,
+    AgentState,
+    ApplyOutcome,
+    ProposalOutcome,
+)
 
 
 def route_after_inspect(state: AgentState) -> str:
@@ -36,27 +41,57 @@ def route_after_research(state: AgentState) -> str:
 
 
 def route_after_agent_loop(state: AgentState) -> str:
-    """Route after the dynamic loop: verify changes, answer, or plan."""
-    if state.execution_status.startswith("agent_loop_failed"):
-        return "final_report"
-    if not mode_allows_writes(state.agent_mode):
+    """Route each explicit dynamic-loop outcome to its deterministic next node.
+
+    Completed Build-mode answers without changes are reported directly, while
+    provider/response failures terminate directly. A loop stopped by a
+    safeguard (limit, doom loop, cancellation) never falls into the
+    proposal/edit-generation flow: changed files go to validation, and
+    no-change stops report partial findings/status directly. Skipped/pending
+    loops and completed non-Build loops use the classic proposal path so
+    existing mode behavior is preserved.
+    """
+    outcome = state.agent_loop_outcome
+    changed = bool(state.modified_files or state.deleted_paths)
+    if outcome in {
+        AgentLoopOutcome.SKIPPED.value,
+        AgentLoopOutcome.PENDING.value,
+    }:
         return "propose_solution"
-    if state.modified_files or state.deleted_paths:
-        return "validate_changes"
-    if state.execution_status == "agent_loop_complete" and state.agent_findings.strip():
-        # The model already produced its final answer without changing files.
-        # Skip the extra proposal/approval LLM calls and report it directly.
+    if outcome == AgentLoopOutcome.FAILED.value:
+        # Provider/response failures terminate directly; do not fall through
+        # into proposal or edit-generation calls.
         return "final_report"
-    return "propose_solution"
+    if outcome == AgentLoopOutcome.COMPLETED.value:
+        if not mode_allows_writes(state.agent_mode):
+            return "propose_solution"
+        if changed:
+            return "validate_changes"
+        if state.agent_findings.strip():
+            # The model already produced its final answer without changing
+            # files. Skip the extra proposal/approval LLM calls.
+            return "final_report"
+        return "propose_solution"
+    if outcome in {
+        AgentLoopOutcome.LIMIT.value,
+        AgentLoopOutcome.DOOM_LOOP.value,
+        AgentLoopOutcome.CANCELLED.value,
+    }:
+        # Safeguard stops never enter the proposal/edit flow. Validate only
+        # when the loop already applied changes; otherwise report partial
+        # findings directly.
+        return "validate_changes" if changed else "final_report"
+    return "final_report"
 
 
 def route_after_propose(state: AgentState) -> str:
-    """Route after proposing a solution — only build mode may request edits."""
-    if state.execution_status.startswith("proposal_failed"):
-        return "final_report"
-    if not mode_allows_writes(state.agent_mode):
-        return "final_report"
-    return "request_approval"
+    """Route after proposing a solution — only typed successful Build proposals request edits."""
+    if (
+        state.proposal_outcome == ProposalOutcome.PROPOSED.value
+        and mode_allows_writes(state.agent_mode)
+    ):
+        return "request_approval"
+    return "final_report"
 
 
 def route_after_approval(state: AgentState) -> str:
@@ -69,12 +104,15 @@ def route_after_approval(state: AgentState) -> str:
 
 
 def route_after_apply(state: AgentState) -> str:
-    """Validate only when every approved file operation was applied."""
+    """Validate applied/already-applied changes; stop on every other outcome."""
     if not mode_allows_writes(state.agent_mode):
         return "final_report"
-    if state.execution_status.startswith("apply_error"):
-        return "final_report"
-    return "validate_changes"
+    if state.apply_outcome in {
+        ApplyOutcome.APPLIED.value,
+        ApplyOutcome.ALREADY_APPLIED.value,
+    }:
+        return "validate_changes"
+    return "final_report"
 
 
 def route_after_validate(state: AgentState) -> str:

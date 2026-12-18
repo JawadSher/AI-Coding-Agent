@@ -2,9 +2,50 @@
 
 from __future__ import annotations
 
-from typing import Any
+from enum import StrEnum
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+
+
+class AgentLoopOutcome(StrEnum):
+    """Control-flow outcome of the graph's dynamic agent-loop node."""
+
+    PENDING = "pending"
+    SKIPPED = "skipped"
+    COMPLETED = "completed"
+    LIMIT = "limit"
+    DOOM_LOOP = "doom_loop"
+    CANCELLED = "cancelled"
+    FAILED = "failed"
+
+
+class ProposalOutcome(StrEnum):
+    """Control-flow outcome of classic solution proposal generation."""
+
+    PENDING = "pending"
+    PROPOSED = "proposed"
+    FAILED = "failed"
+
+
+class ApplyOutcome(StrEnum):
+    """Control-flow outcome of applying approved file operations."""
+
+    PENDING = "pending"
+    APPLIED = "applied"
+    ALREADY_APPLIED = "already_applied"
+    FAILED = "failed"
+    NOT_APPROVED = "not_approved"
+    READ_ONLY = "read_only"
+
+
+AgentLoopOutcomeValue = Literal[
+    "pending", "skipped", "completed", "limit", "doom_loop", "cancelled", "failed"
+]
+ProposalOutcomeValue = Literal["pending", "proposed", "failed"]
+ApplyOutcomeValue = Literal[
+    "pending", "applied", "already_applied", "failed", "not_approved", "read_only"
+]
 
 
 class AgentState(BaseModel):
@@ -142,6 +183,24 @@ class AgentState(BaseModel):
     # Execution status
     execution_status: str = Field(
         default="running", description="running | completed | failed | blocked"
+    )
+    # Explicit workflow outcomes used for routing. execution_status remains the
+    # human-readable display/event status and is never parsed as control flow.
+    agent_loop_outcome: AgentLoopOutcomeValue = Field(
+        default=AgentLoopOutcome.PENDING.value,
+        description=(
+            "pending | skipped | completed | limit | doom_loop | cancelled | failed"
+        ),
+    )
+    proposal_outcome: ProposalOutcomeValue = Field(
+        default=ProposalOutcome.PENDING.value,
+        description="pending | proposed | failed",
+    )
+    apply_outcome: ApplyOutcomeValue = Field(
+        default=ApplyOutcome.PENDING.value,
+        description=(
+            "pending | applied | already_applied | failed | not_approved | read_only"
+        ),
     )
 
     # Intent routing: casual conversation is answered directly, while project

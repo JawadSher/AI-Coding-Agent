@@ -113,6 +113,7 @@ class IntentRoutingTests(unittest.TestCase):
         completed_answer = AgentState(
             agent_mode="build",
             execution_status="agent_loop_complete",
+            agent_loop_outcome="completed",
             agent_findings="The project is a small calculator.",
             approval_status="not_required",
         )
@@ -121,6 +122,7 @@ class IntentRoutingTests(unittest.TestCase):
         changed = AgentState(
             agent_mode="build",
             execution_status="agent_loop_complete",
+            agent_loop_outcome="completed",
             agent_findings="Updated app.py.",
             modified_files=["app.py"],
             approval_status="approved",
@@ -130,9 +132,10 @@ class IntentRoutingTests(unittest.TestCase):
         stopped = AgentState(
             agent_mode="build",
             execution_status="agent_loop_limit",
+            agent_loop_outcome="limit",
             agent_findings="Partial findings.",
         )
-        self.assertEqual(route_after_agent_loop(stopped), "propose_solution")
+        self.assertEqual(route_after_agent_loop(stopped), "final_report")
 
 
 class UserInputRoutingTests(unittest.TestCase):

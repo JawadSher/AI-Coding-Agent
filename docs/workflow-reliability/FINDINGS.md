@@ -32,7 +32,7 @@
 |---|---|---|
 | F-001 | T-001 (Phase 1: remove `response.md` logging) | `DONE` (see `PROGRESS.md`) |
 | F-010 | T-001 (Phase 1: update active docs/tests/UI) | `DONE` (see `PROGRESS.md`) |
-| F-004, F-005 | T-002 | `PENDING` |
+| F-004, F-005 | T-002 (explicit outcomes and bounded loop fallback) | `DONE` (see `PROGRESS.md`) |
 | F-003 | T-003 | `PENDING` |
 | F-002, F-009 | T-004 | `PENDING` |
 | F-006, F-008 | T-005 | `PENDING` |

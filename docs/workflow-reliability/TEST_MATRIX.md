@@ -1,10 +1,42 @@
 # Test Matrix
 
-Last updated: 2026-12-18 (after T-001)
+Last updated: 2026-12-18 (after T-002)
 
 ## Latest execution results
 
-### Full suite (T-001)
+### Full suite (T-002, latest)
+
+Command:
+
+```bash
+uv run python -m unittest discover -s tests
+```
+
+Result: **Ran 358 tests in 57.727s — FAILED (failures=5, skipped=2)**.
+353 tests passed. The only 5 failures are the same pre-existing
+`tests/test_ui.py` baseline failures:
+
+- `PromptTests.test_composer_rows_are_responsive_and_capped`
+- `PromptTests.test_composer_window_stays_content_sized_and_centered`
+- `PromptTests.test_main_composer_frame_and_slash_completion`
+- `PromptTests.test_terminal_enter_submits_and_control_enter_inserts_newline`
+- `RenderTests.test_header_shows_exit_options_and_commands`
+
+All non-UI suites pass, including the 16 new tests in
+`tests/test_workflow_outcomes.py`.
+
+### Targeted checks (T-002)
+
+- `uv run python -m unittest tests.test_workflow_outcomes -v` → **OK**
+  (16 tests).
+- Combined targeted run of `tests.test_architecture`,
+  `tests.test_conversation_routing`, `tests.test_agent_modes`,
+  `tests.test_agent_loop`, `tests.test_runtime`, `tests.test_verification`,
+  `tests.test_permission_engine`, `tests.test_observability`,
+  `tests.test_llm_output`, and `tests.test_workflow_outcomes` → **OK**
+  (153 tests).
+
+### Full suite (T-001, historical)
 
 Command:
 
@@ -26,7 +58,7 @@ Baseline check: a detached worktree at `HEAD` (`36ae1a0`, before T-001) ran
 produced the identical 5 failures (23 tests, 5 failures). These are
 pre-existing console/terminal-width environment failures, unrelated to T-001.
 
-### Targeted checks (T-001)
+### Targeted checks (T-001, historical)
 
 - `uv run python -m unittest tests.test_llm_output` → **OK** (9 tests).
 - `uv run python -m unittest tests.test_agent_modes` → **OK** (25 tests).
@@ -73,11 +105,33 @@ pre-existing console/terminal-width environment failures, unrelated to T-001.
 | T1-10 | Full suite passes after changes (except recorded baseline UI failures) | `uv run python -m unittest discover -s tests` | No new failures beyond baseline | Pass with 5 baseline `test_ui` failures |
 | T1-11 | No stale active references to `RESPONSE_LOG_PATH`, `response.md`, or `response_log` in source/tests/active docs | `rg` verification | Production `src/` none; tests only assert absence; README only states no transcript is created; tracking/history docs retain context | Pass (with documented exceptions) |
 
+## T-002 behavior coverage (new/changed)
+
+| ID | Behavior / requirement | Test location | Expected | Status |
+|---|---|---|---|---|
+| T2-01 | Every agent-loop outcome has a deterministic route: pending/skipped, failed (with/without changes), completed answer/changes/empty, and non-Build completed behavior | `tests/test_workflow_outcomes.py::WorkflowOutcomeRoutingTests::test_agent_loop_routes_every_explicit_outcome` | Routes to proposal, final report, or validation per ADR-007 | Pass |
+| T2-02 | Safeguard stops (`limit`, `doom_loop`, `cancelled`) validate only with changes and otherwise terminate | `WorkflowOutcomeRoutingTests::test_safeguard_stops_validate_only_when_changes_exist` | No changes → `final_report`; modified/deleted → `validate_changes` | Pass |
+| T2-03 | Routing ignores stale/fake `execution_status` prefixes | `WorkflowOutcomeRoutingTests::test_routing_uses_outcomes_instead_of_execution_status_prefixes` | Explicit outcomes win for loop/proposal/apply routes | Pass |
+| T2-04 | Every proposal outcome routes explicitly in Build and non-Build modes | `WorkflowOutcomeRoutingTests::test_proposal_routes_every_explicit_outcome` | Only Build + `proposed` → `request_approval`; rest final | Pass |
+| T2-05 | Every apply outcome routes explicitly in Build and non-Build modes | `WorkflowOutcomeRoutingTests::test_apply_routes_every_explicit_outcome` | Only Build + `applied`/`already_applied` → validation; rest final | Pass |
+| T2-06 | Initial state initializes explicit outcomes as pending | `WorkflowOutcomeRoutingTests::test_initial_state_initializes_all_outcomes_as_pending` | All three fields are `pending` | Pass |
+| T2-07 | Proposal node records success/failure outcomes while preserving status text | `ProposalAndApplyOutcomeNodeTests::test_propose_solution_records_success_and_failure` | `proposed`/`failed` plus existing `execution_status` strings | Pass |
+| T2-08 | Apply node records all outcomes (`read_only`, `not_approved`, `already_applied`, `failed`, `applied`) and preserves rollback/status | `ProposalAndApplyOutcomeNodeTests::test_apply_changes_records_every_outcome` | Outcomes set; failed file not left behind; applied file exists | Pass |
+| T2-09 | Build completed no-change answer terminates directly with no proposal LLM call | `BoundedLoopGraphTests::test_build_completed_no_change_answer_makes_no_proposal_calls` | One tool call; 0 chat calls; outcome `completed` | Pass |
+| T2-10 | Build completed changes validate without proposal/edit-generation calls | `BoundedLoopGraphTests::test_build_completed_changes_validate_without_proposal_calls` | File created, validation passed, 0 chat calls | Pass |
+| T2-11 | Non-Build modes preserve completed-loop proposal behavior and never write/prompt approval | `BoundedLoopGraphTests::test_non_write_modes_keep_completed_loop_proposal_behavior` (plan/explore/review) | 2 tool calls, 1 proposal chat call, approval not required, file unchanged | Pass |
+| T2-12 | `max_steps` with no changes makes no proposal/edit calls in all modes | `BoundedLoopGraphTests::test_max_steps_no_change_stops_without_proposal_calls_in_all_modes` | Outcome `limit`, 1 tool call, 0 chat calls, partial findings/status | Pass |
+| T2-13 | `doom_loop` with no changes makes no proposal/edit calls in all modes | `BoundedLoopGraphTests::test_doom_loop_no_change_stops_without_proposal_calls_in_all_modes` | Outcome `doom_loop`, 4 repeated tool calls, 0 chat calls | Pass |
+| T2-14 | Cancelled loop stops directly without extra LLM calls | `BoundedLoopGraphTests::test_cancelled_loop_stops_without_proposal_calls` | Outcome `cancelled`, 0 tool requests, 0 chat calls | Pass |
+| T2-15 | Failed loop terminates directly without proposal/edit calls | `BoundedLoopGraphTests::test_failed_loop_terminates_without_proposal_calls` | Outcome `failed`, 1 tool request, 0 chat calls | Pass |
+| T2-16 | Safeguard stop with already-applied changes routes to validation | `BoundedLoopGraphTests::test_limit_with_applied_changes_routes_to_validation` | File exists, validation passed, 0 chat calls | Pass |
+| T2-17 | Agent-loop node records explicit outcome alongside display status | `tests/test_agent_loop.py::AgentLoopTests` | completed/failed/skipped outcomes asserted | Pass |
+
 ## Future task coverage (planned)
 
 | Task | Required new tests | Status |
 |---|---|---|
-| T-002 | Explicit route per loop/proposal/apply outcome; no extra solution/edit LLM calls after stopped loop with no changes; all modes | `PENDING` |
+| T-002 | Explicit route per loop/proposal/apply outcome; no extra solution/edit LLM calls after stopped loop with no changes; all modes | `DONE` (T2-01 through T2-17) |
 | T-003 | Multi-sub-task stale `dependency_info`/target_file regression; session-wide fields preserved | `PENDING` |
 | T-004 | Concurrent/session event retention; read-only log failure non-fatal diagnostic | `PENDING` |
 | T-005 | `MAX_RETRIES` wiring; LLM retry metadata events on transient success/exhaustion | `PENDING` |

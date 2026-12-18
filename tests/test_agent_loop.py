@@ -57,6 +57,7 @@ class AgentLoopTests(unittest.TestCase):
                 result = agent_loop(state)
 
             self.assertEqual(result.execution_status, "agent_loop_complete")
+            self.assertEqual(result.agent_loop_outcome, "completed")
             self.assertIn("dividing by zero", result.agent_findings)
             self.assertEqual(result.agent_steps, 2)
             self.assertEqual(fake.calls, 2)
@@ -70,6 +71,7 @@ class AgentLoopTests(unittest.TestCase):
 
         self.assertEqual(result.agent_findings, "Nothing to explore.")
         self.assertEqual(result.agent_steps, 1)
+        self.assertEqual(result.agent_loop_outcome, "completed")
 
     def test_loop_failure_is_reported_without_a_second_provider_request(self) -> None:
         class _Boom:
@@ -83,6 +85,7 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(
             result.execution_status, "agent_loop_failed: provider unavailable"
         )
+        self.assertEqual(result.agent_loop_outcome, "failed")
         self.assertEqual(result.agent_findings, "")
 
     def test_loop_skipped_when_disabled(self) -> None:
@@ -91,6 +94,7 @@ class AgentLoopTests(unittest.TestCase):
             result = agent_loop(state)
 
         self.assertEqual(result.execution_status, "agent_loop_skipped")
+        self.assertEqual(result.agent_loop_outcome, "skipped")
 
 
 if __name__ == "__main__":

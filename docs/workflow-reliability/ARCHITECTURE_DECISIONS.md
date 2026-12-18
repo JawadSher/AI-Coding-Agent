@@ -71,3 +71,32 @@ Status legend: `Accepted`, `Proposed`, `Superseded`.
   verification results, updates tracking docs, and stops with the next task ID.
 - **Consequences:** Prevents scope creep and keeps changes reviewable; future
   tasks remain `PENDING` until their own session.
+
+## ADR-007 — Explicit workflow outcomes drive routing; display status is inert
+
+- **Status:** Accepted (2026-12-18, Task T-002)
+- **Context:** Graph conditional edges previously parsed `execution_status`
+  string prefixes, mixing display state with control flow. Stopped agent loops
+  (`max_steps`/`doom_loop`/`cancelled`) fell through to `propose_solution`,
+  causing extra solution/edit-generation LLM calls after a safeguard fired.
+- **Decision:** Add typed outcome values to `AgentState`
+  (`agent_loop_outcome`, `proposal_outcome`, `apply_outcome`) and a typed
+  `AgentLoopStatus` on the runtime result. Keep `execution_status` for display
+  and events only; edges route solely from explicit outcomes. Deterministic
+  policy:
+  - loop `pending`/`skipped` -> `propose_solution`; loop `failed` ->
+    `final_report`;
+  - loop `completed` in Build -> `validate_changes` when files changed,
+    `final_report` for a no-change answer with findings, otherwise proposal;
+    in non-Build modes -> `propose_solution` (preserve plan/explore/review);
+  - loop `limit`/`doom_loop`/`cancelled` -> `validate_changes` only when
+    changes exist, otherwise `final_report` with partial findings/status and no
+    proposal or edit-generation fallback;
+  - proposal `proposed` in Build -> `request_approval`, every other proposal
+    outcome/mode -> `final_report`;
+  - apply `applied`/`already_applied` in Build -> `validate_changes`, every
+    other apply outcome/mode -> `final_report`.
+- **Consequences:** Routing branches are explicit and testable without string
+  matching; safeguard stops cannot trigger additional LLM edit calls; existing
+  mode restrictions, approval receipts, rollback, terminal status text, and
+  event payloads remain intact.

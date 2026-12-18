@@ -5,7 +5,7 @@ LLM only proposes tool calls; nothing in this package lets the model execute
 arbitrary code or bypass the permission policy.
 """
 
-from .agent_loop import AgentLoopResult, run_agent_loop
+from .agent_loop import AgentLoopResult, AgentLoopStatus, run_agent_loop
 from .session import AgentSession
 from .tool_executor import (
     ToolCall,
@@ -18,6 +18,7 @@ from .tool_executor import (
 
 __all__ = [
     "AgentLoopResult",
+    "AgentLoopStatus",
     "AgentSession",
     "ToolCall",
     "execute_tool_call",

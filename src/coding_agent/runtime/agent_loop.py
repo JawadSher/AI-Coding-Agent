@@ -12,6 +12,7 @@ import inspect
 import json
 import threading
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +63,17 @@ they do not conflict with the safety and permission rules above.
 """
 
 
+class AgentLoopStatus(StrEnum):
+    """Typed terminal/checkpoint status returned by the dynamic runtime."""
+
+    COMPLETE = "complete"
+    MAX_STEPS = "max_steps"
+    DOOM_LOOP = "doom_loop"
+    CANCELLED = "cancelled"
+    LLM_ERROR = "llm_error"
+    INVALID_RESPONSE = "invalid_response"
+
+
 @dataclass
 class AgentLoopResult:
     """Outcome of one dynamic agent loop run."""
@@ -69,7 +81,7 @@ class AgentLoopResult:
     findings: str = ""
     steps: int = 0
     completed: bool = False
-    status: str = "complete"
+    status: AgentLoopStatus = AgentLoopStatus.COMPLETE
     error: str | None = None
     tool_calls: int = 0
     modified_files: list[str] = field(default_factory=list)
@@ -265,7 +277,7 @@ def run_agent_loop(
             return _result(
                 steps=session.step,
                 completed=False,
-                status="cancelled",
+                status=AgentLoopStatus.CANCELLED,
                 error="Agent loop was cancelled.",
                 tool_calls=executed_total,
                 modified_files=list(session.modified_files),
@@ -319,7 +331,7 @@ def run_agent_loop(
             return _result(
                 steps=step,
                 completed=False,
-                status="llm_error",
+                status=AgentLoopStatus.LLM_ERROR,
                 error=error,
                 tool_calls=executed_total,
                 modified_files=list(session.modified_files),
@@ -365,7 +377,7 @@ def run_agent_loop(
                 findings=content.strip(),
                 steps=step,
                 completed=True,
-                status="complete",
+                status=AgentLoopStatus.COMPLETE,
                 tool_calls=executed_total,
                 modified_files=list(session.modified_files),
                 deleted_paths=list(session.deleted_paths),
@@ -393,7 +405,7 @@ def run_agent_loop(
                 findings=content.strip(),
                 steps=step,
                 completed=False,
-                status="invalid_response",
+                status=AgentLoopStatus.INVALID_RESPONSE,
                 error="LLM returned malformed tool calls.",
                 tool_calls=executed_total,
                 modified_files=list(session.modified_files),
@@ -508,7 +520,9 @@ def run_agent_loop(
         session.context_tokens = estimate_message_tokens(session.messages)
 
         if capped_calls and repeated_count == len(capped_calls) and not executable:
-            emit_event("agent_loop_stopped", status="doom_loop", step=step)
+            emit_event(
+                "agent_loop_stopped", status=AgentLoopStatus.DOOM_LOOP.value, step=step
+            )
             return _result(
                 findings=(
                     content.strip()
@@ -519,7 +533,7 @@ def run_agent_loop(
                 ),
                 steps=step,
                 completed=False,
-                status="doom_loop",
+                status=AgentLoopStatus.DOOM_LOOP,
                 error="Repeated identical tool calls detected.",
                 tool_calls=executed_total,
                 modified_files=list(session.modified_files),
@@ -529,12 +543,14 @@ def run_agent_loop(
             )
 
         if step == session.max_steps:
-            emit_event("agent_loop_stopped", status="max_steps", step=step)
+            emit_event(
+                "agent_loop_stopped", status=AgentLoopStatus.MAX_STEPS.value, step=step
+            )
             return _result(
                 findings=(content.strip() or last_content.strip()),
                 steps=step,
                 completed=False,
-                status="max_steps",
+                status=AgentLoopStatus.MAX_STEPS,
                 error=f"Reached the maximum of {session.max_steps} agent steps.",
                 tool_calls=executed_total,
                 modified_files=list(session.modified_files),
@@ -547,7 +563,7 @@ def run_agent_loop(
         findings=last_content.strip(),
         steps=step,
         completed=False,
-        status="max_steps",
+        status=AgentLoopStatus.MAX_STEPS,
         error=f"Reached the maximum of {session.max_steps} agent steps.",
         tool_calls=executed_total,
         modified_files=list(session.modified_files),

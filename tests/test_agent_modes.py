@@ -550,6 +550,9 @@ class AgentModeGraphTests(unittest.TestCase):
             state = AgentState(
                 agent_mode=mode,
                 execution_status="solution_proposed",
+                agent_loop_outcome="completed",
+                proposal_outcome="proposed",
+                apply_outcome="applied",
                 approval_status="approved",
                 modified_files=["src/a.py"],
             )
@@ -561,6 +564,9 @@ class AgentModeGraphTests(unittest.TestCase):
         build = AgentState(
             agent_mode=BUILD,
             execution_status="solution_proposed",
+            agent_loop_outcome="completed",
+            proposal_outcome="proposed",
+            apply_outcome="applied",
             approval_status="approved",
             modified_files=["src/a.py"],
         )
