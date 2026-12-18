@@ -15,6 +15,5 @@ wheels/
 !.env.example
 
 # Agent runtime logs and backups
-response.md
 events.jsonl
 *.coding-agent.bak

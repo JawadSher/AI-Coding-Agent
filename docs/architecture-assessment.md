@@ -16,7 +16,7 @@ main.py                     CLI shim: adds src/ to sys.path, calls cli.main()
 pyproject.toml              uv project; deps: groq, langgraph, python-dotenv,
                             tavily-python, black; script: coding-agent
 src/coding_agent/
-  cli.py                    task loop, initial state, thread_id, log reset
+  cli.py                    task loop, initial state, thread_id, event-log reset
   config.py                 env loading + all tunables (model, modes, budgets)
   context/
     __init__.py             instructions + @mentions + budgeted assembly
@@ -32,7 +32,6 @@ src/coding_agent/
     rules.py                configurable rules, path/command classifiers, saved-rule store
     engine.py               PermissionEngine (decisions, hard checks, overrides)
     approval.py             approval prompt (tool/arguments/target/diff/reason) + outcomes
-  response_log.py           response.md prompt/response logging
   state.py                  AgentState (Pydantic)
   graph/
     builder.py              StateGraph assembly + MemorySaver checkpointer
@@ -116,7 +115,7 @@ State flow notes:
 
 `llm.py` — `LLMClient` wraps `groq.Groq`:
 
-- `chat()` — plain completions, optional streaming to `response.md`.
+- `chat()` — plain completions, optional terminal streaming; no transcript file is written.
 - `structured_chat()` — `response_format` passthrough.
 - `chat_with_tools()` — native function calling (`tools=`, `tool_choice="auto"`),
   returns normalized `{content, tool_calls:[{id,name,arguments}]}`.

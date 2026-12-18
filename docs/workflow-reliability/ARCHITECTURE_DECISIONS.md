@@ -1,0 +1,73 @@
+# Architecture Decisions
+
+Status legend: `Accepted`, `Proposed`, `Superseded`.
+
+## ADR-001 — Structured events are the only persistent run log
+
+- **Status:** Accepted (2026-12-18, Task T-001)
+- **Context:** HashCode maintained a second Markdown transcript (`response.md`)
+  containing full prompts and responses, including project context and file
+  bodies. It duplicated LLM calls, was unredacted, and created partial sections
+  during streaming. `events.jsonl` already records observable lifecycle facts
+  (requests, routing, tool selection, validation, permission decisions,
+  approvals, verification, reports) with redaction and no prompt/file bodies.
+- **Decision:** Remove `response_log.py`, the `response.md` path/config,
+  automatic creation/reset/append/stream writes, UI references, active docs,
+  and generated artifact. `events.jsonl` is the sole persistent run log.
+- **Consequences:**
+  - No full prompt/response transcript file is produced; debugging relies on
+    structured event metadata and terminal output.
+  - User/project content and model replies are no longer duplicated to disk by
+    the agent transcript logger.
+  - `log_section` arguments remain as UI progress labels/compatibility metadata
+    for LLM calls and never cause persistence.
+
+## ADR-002 — LangGraph orchestrates; runtime owns the tool loop
+
+- **Status:** Accepted (existing architecture constraint)
+- **Decision:** `graph/` owns high-level workflow nodes and routing;
+  `runtime/agent_loop.py` and `runtime/tool_executor.py` own the LLM ↔ tool
+  conversation, validation, permission/approval gating, and execution. The
+  runtime must not import LangGraph or `graph/`.
+- **Consequences:** T-001 and later reliability tasks must preserve this
+  boundary and `tests/test_architecture.py`.
+
+## ADR-003 — Permission and approval enforcement stays centralized
+
+- **Status:** Accepted (existing architecture constraint)
+- **Decision:** The model's proposed tool calls are classified by the central
+  permission policy/engine (`allow` / `ask` / `deny`) and approval prompts;
+  model-supplied risk/approval hints are ignored. Project boundaries, secret
+  paths, protected paths, and dangerous commands remain enforced in the
+  permission layer.
+- **Consequences:** Logging cleanup must not bypass, duplicate, or weaken
+  permission enforcement; no permission behavior changes in T-001.
+
+## ADR-004 — Remove active legacy logging references; preserve history
+
+- **Status:** Accepted (2026-12-18, Task T-001)
+- **Decision:** Remove/update `response.md` references in active code, tests,
+  UI, README, and active architecture reference docs. Leave historical upgrade
+  records (`UPGRADES.md`, `UPGRADE_PROGRESS.md`) untouched as history.
+- **Consequences:** Repository-wide searches for active legacy symbols should
+  return no matches outside historical documents (and possibly this tracking
+  directory's own historical explanation).
+
+## ADR-005 — Keep `log_section` as a UI/progress label only
+
+- **Status:** Accepted (2026-12-18, Task T-001)
+- **Context:** `_chat_with_events` in `graph/nodes.py` uses `log_section` to
+  derive the spinner/activity title; LLM methods accept it for caller
+  compatibility.
+- **Decision:** Keep existing `log_section` parameters/labels as UI labels, but
+  they are inert with respect to persistence after T-001.
+- **Consequences:** Removes behavior without breaking callers/tests that pass a
+  section label; a later cleanup may rename it if desired.
+
+## ADR-006 — One reliability task per session
+
+- **Status:** Accepted (2026-12-18)
+- **Decision:** Each session implements at most one planned task, records actual
+  verification results, updates tracking docs, and stops with the next task ID.
+- **Consequences:** Prevents scope creep and keeps changes reviewable; future
+  tasks remain `PENDING` until their own session.

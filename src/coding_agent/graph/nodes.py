@@ -36,7 +36,6 @@ from ..permissions import (
     ApprovalRequest,
     PermissionPolicy,
 )
-from ..response_log import reset_response_log
 from ..runtime.agent_loop import run_agent_loop
 from ..state import AgentState
 from ..tools import edit_ops, file_ops, terminal, web
@@ -355,8 +354,7 @@ def user_input(state: AgentState) -> AgentState:
         return state
 
     # Start logging only after a real task is entered. Resetting before input
-    # erases the previous task's log when the next input is just "q".
-    reset_response_log()
+    # erases the previous task's event log when the next input is just "q".
     reset_events()
     reset_thinking()
     begin_conversation()

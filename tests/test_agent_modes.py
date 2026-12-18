@@ -674,7 +674,6 @@ class AgentModeGraphTests(unittest.TestCase):
                 patch("coding_agent.graph.nodes.LLMClient", return_value=llm),
                 patch("coding_agent.graph.nodes.emit_event"),
                 patch("coding_agent.graph.nodes.reset_events"),
-                patch("coding_agent.graph.nodes.reset_response_log"),
             ):
                 result = nodes_graph_invoke(initial)
 

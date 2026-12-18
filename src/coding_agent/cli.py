@@ -18,7 +18,6 @@ from .distribution import (
 from .events import emit_event, set_session_id
 from .graph.builder import graph
 from .modes import normalize_mode
-from .response_log import reset_response_log
 from .setup_config import run_setup
 
 
@@ -219,7 +218,6 @@ def _run_interactive_agent() -> int:
     set_session_id(thread_id)
 
     while True:
-        reset_response_log()
         # The agent runtime may set its own session ID; restore the CLI session
         # for every task so events from different tasks stay distinguishable.
         set_session_id(thread_id)

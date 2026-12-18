@@ -29,7 +29,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 5. Reads the complete target file, including other defects in the same file.
 6. Optionally performs focused Tavily web research.
 7. Runs the dynamic tool-calling runtime: the LLM proposes tool calls, the runtime validates arguments, applies permissions/approvals, executes authorized tools, and feeds results back until the model finishes or a safeguard stops the loop. A completed answer with no file changes is reported directly; a stopped or proposal-based flow falls back to the classic proposal path.
-8. Streams a proposed solution to the terminal and `response.md`.
+8. Streams a proposed solution to the terminal.
 9. Requests one run-level modification approval (Build mode project requests only).
 10. Applies structured, targeted edits with syntax validation and backups.
 11. Runs relevant syntax checks, tests, or direct Python execution.
@@ -49,8 +49,7 @@ Analyze codebases, investigate errors, propose targeted fixes, apply approved ch
 - Intent-aware routing: casual conversation (`hi`, `how are you?`, `thanks`, capability questions, general questions with no project reference) is answered directly without project discovery, approval prompts, or tool calls
 - Direct answer completion: when the dynamic loop answers without changing files in Build mode, the answer is reported without extra proposal/approval LLM calls
 - Streaming Groq responses in the terminal
-- Complete prompt and response log in `response.md`
-- Structured JSONL event log (`events.jsonl`) for tool calls, permission decisions, and approvals
+- Structured JSONL event log (`events.jsonl`) for tool calls, permission decisions, and approvals; no prompt/response transcript file is written
 - One-time human approval per run
 - Centralized permission and approval engine (`permissions/`: `allow` / `ask` / `deny` decisions, `ask` / `auto` / `readonly` modes, configurable rules, secret-file and protected-path denials, saved rules, session approvals)
 - Agent modes (`build` / `plan` / `explore` / `review`) enforced in the permission engine and runtime, with mode-specific tool surfaces and read-only restrictions
@@ -212,7 +211,6 @@ coding-agent/
 │       │   └── rules.py
 │       ├── state.py
 │       ├── verification.py
-│       ├── response_log.py
 │       ├── runtime/
 │       │   ├── agent_loop.py
 │       │   ├── session.py
@@ -413,7 +411,7 @@ hashcode update 0.2.0
 hashcode uninstall
 ```
 
-By default only HashCode itself is removed from the `uv` tool environment. API configuration (`%APPDATA%\hashcode\config.env`), theme preferences (`config.json`), and history are preserved. Project files and logs (`response.md`, `events.jsonl`) are never touched.
+By default only HashCode itself is removed from the `uv` tool environment. API configuration (`%APPDATA%\hashcode\config.env`), theme preferences (`config.json`), and history are preserved. Project files and the structured `events.jsonl` log are never touched.
 
 To explicitly remove HashCode-owned user configuration as well:
 
@@ -446,7 +444,7 @@ the model is working, a live spinner shows the current phase. Actual tool calls
 appear as a collapsed count by category; use `/activity` to expand the latest
 group or `/activity off` to collapse it. `/tools` and `/thinking` are aliases
 for `/activity`;
-private model reasoning is not displayed or written to `response.md`. Output
+private model reasoning is not displayed or written to disk. Output
 uses the same visual language: `▣` completion markers, inline `┃` permission
 dialogs with a highlighted input row, colored Markdown headings, bullets,
 inline code and
@@ -522,7 +520,7 @@ Rules:
 - Questions that refer to the current context (`what does this do?`, `why does it fail?`) or ask about the user's code stay on the project route.
 - When in doubt the router chooses project work, so a real task is never downgraded to small talk.
 - In Build mode, a project tool loop that completes with a final answer and no file changes is reported directly instead of triggering extra proposal and operation-generation LLM calls.
-- Conversational replies are recorded in `response.md`, emit `request_intent`, `direct_response`, and `final_report` events, and return to the prompt for the next request.
+- Conversational replies emit `request_intent`, `direct_response`, and `final_report` metadata events (no prompt or reply transcript file) and return to the prompt for the next request.
 
 The classifier lives in [intent.py](src/coding_agent/intent.py); routing is applied in `graph/nodes.py` (`user_input`, `direct_response`, `final_report`) and `graph/edges.py` (`route_after_user_input`, `route_after_agent_loop`).
 
@@ -755,22 +753,23 @@ The developer remains in control of the target scope and can use `exit`, `quit`,
 
 ---
 
-## Streaming and Response Log
+## Streaming and Event Log
 
-Full LLM responses are appended to [`response.md`](response.md). The terminal shows only short progress updates and essential approval, validation, and final-report information.
+LLM responses can stream to the terminal while they are generated; no prompt or
+response transcript file such as `response.md` is created. The terminal shows
+short progress updates and essential approval, validation, and final-report
+information.
 
-The agent maintains a short rolling `task_summary` across LangGraph nodes. It is passed into later prompts so each step knows which files, errors, operations, approvals, and validations have already completed. [`response.md`](response.md) is cleared before every new task and contains only the current task's prompt and response exchanges.
+The agent maintains a short rolling `task_summary` across LangGraph nodes. It is
+passed into later prompts so each step knows which files, errors, operations,
+approvals, and validations have already completed.
 
-The log includes:
-
-- Request analysis
-- Error investigation
-- Proposed solution
-- Generated structured edit operations
-- Streaming timestamps
-- Prompt and response sections
-
-`response.md` is generated locally and ignored by Git because it may contain project context. The structured [`events.jsonl`](events.jsonl) log records tool calls, permission decisions, approvals, and validation outcomes in the same way.
+Persistent run diagnostics live in the structured [`events.jsonl`](events.jsonl)
+log (cleared per task, locally generated, and git-ignored in this repository),
+which records observable metadata such as request intent, LLM request/response
+sizes, tool calls, permission decisions, approvals, validation outcomes, and
+final reports. Full prompts, full model replies, file contents, and private
+model reasoning are never written to it.
 
 ---
 
@@ -895,7 +894,7 @@ cd D:\path\to\a\project
 hashcode
 ```
 
-In the interactive session, verify project detection, terminal input/submission, theme commands, approval prompts, and that exiting works. Project logs (`response.md` and `events.jsonl`) are written in the current project directory for installed packages. Run `hashcode` from a different project directory to confirm it launches from any working directory, and reinstall/update to confirm existing user configuration is preserved.
+In the interactive session, verify project detection, terminal input/submission, theme commands, approval prompts, and that exiting works. The structured `events.jsonl` log is written in the current project directory for installed packages, and no `response.md` transcript is created. Run `hashcode` from a different project directory to confirm it launches from any working directory, and reinstall/update to confirm existing user configuration is preserved.
 
 ---
 

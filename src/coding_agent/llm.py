@@ -8,12 +8,6 @@ from typing import Any
 from groq import Groq
 
 from .config import GROQ_API_KEY, GROQ_MODEL, LLM_MAX_RETRIES, LLM_RETRY_BASE_DELAY
-from .response_log import (
-    append_response,
-    append_stream_chunk,
-    finish_streamed_response,
-    start_streamed_response,
-)
 from .tool_calls import normalize_raw_arguments, parse_tool_arguments
 from .tools.registry import ToolRegistry, validate_schema_arguments
 
@@ -162,32 +156,26 @@ class LLMClient:
                 max_tokens=max_tokens,
             )
             content = response.choices[0].message.content or ""
-            append_response(log_section, messages, content)
             return content
 
-        start_streamed_response(log_section, messages)
         chunks: list[str] = []
-        try:
-            stream_response = self._create_with_retry(
-                model=self.model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                stream=True,
-            )
-            for event in stream_response:
-                if not event.choices:
-                    continue
-                delta = event.choices[0].delta
-                chunk = getattr(delta, "content", None)
-                if not chunk:
-                    continue
-                chunks.append(chunk)
-                append_stream_chunk(chunk)
-                if callable(on_content):
-                    on_content(chunk)
-        finally:
-            finish_streamed_response()
+        stream_response = self._create_with_retry(
+            model=self.model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            stream=True,
+        )
+        for event in stream_response:
+            if not event.choices:
+                continue
+            delta = event.choices[0].delta
+            chunk = getattr(delta, "content", None)
+            if not chunk:
+                continue
+            chunks.append(chunk)
+            if callable(on_content):
+                on_content(chunk)
         return "".join(chunks)
 
     def stream_chat(
@@ -227,7 +215,6 @@ class LLMClient:
             response_format=response_format,
         )
         content = response.choices[0].message.content or ""
-        append_response("Structured LLM Response", messages, content)
         return content
 
     def chat_with_tools(
@@ -309,11 +296,6 @@ class LLMClient:
             for index, call in enumerate(raw_calls)
         ]
 
-        append_response(
-            log_section,
-            messages,
-            content or f"(tool calls: {[call['name'] for call in tool_calls]})",
-        )
         return {
             "content": content,
             "tool_calls": tool_calls,

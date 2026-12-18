@@ -47,20 +47,16 @@ class CliLoopTests(unittest.TestCase):
         self.assertEqual(second["task_summary"], "")
 
     def test_main_returns_to_a_fresh_task_after_completion(self) -> None:
-        with (
-            patch("coding_agent.cli.reset_response_log") as reset_log,
-            patch(
-                "coding_agent.cli.graph.invoke",
-                side_effect=[
-                    {"execution_status": "completed"},
-                    {"execution_status": "exited"},
-                ],
-            ) as invoke,
-        ):
+        with patch(
+            "coding_agent.cli.graph.invoke",
+            side_effect=[
+                {"execution_status": "completed"},
+                {"execution_status": "exited"},
+            ],
+        ) as invoke:
             main()
 
         self.assertEqual(invoke.call_count, 2)
-        self.assertEqual(reset_log.call_count, 2)
 
 
 if __name__ == "__main__":

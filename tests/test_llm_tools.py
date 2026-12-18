@@ -93,11 +93,6 @@ def _client(response: SimpleNamespace) -> tuple[LLMClient, _FakeGroq]:
 
 
 class LLMToolCallingTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._log_patch = patch("coding_agent.llm.append_response")
-        self.log_response = self._log_patch.start()
-        self.addCleanup(self._log_patch.stop)
-
     def test_plain_assistant_response_is_preserved(self) -> None:
         client, fake = _client(_response("Hello there."))
         tools = REGISTRY.openai_tools(names=["read_file"])
@@ -123,7 +118,6 @@ class LLMToolCallingTests(unittest.TestCase):
         self.assertEqual(request["max_tokens"], 256)
         self.assertEqual(request["tools"], tools)
         self.assertEqual(request["tool_choice"], "auto")
-        self.log_response.assert_called_once()
 
     def test_tool_call_extracts_id_name_and_validated_arguments(self) -> None:
         raw_arguments = '{"path": "app.py"}'
@@ -337,17 +331,11 @@ class LLMStreamingTests(unittest.TestCase):
         )
         reasoning: list[str] = []
         content: list[str] = []
-        with (
-            patch("coding_agent.llm.start_streamed_response"),
-            patch("coding_agent.llm.append_stream_chunk"),
-            patch("coding_agent.llm.finish_streamed_response"),
-        ):
-            result = client.stream_chat(
-                [{"role": "user", "content": "hi"}],
-                on_reasoning=reasoning.append,
-                on_content=content.append,
-                log_section="Test",
-            )
+        result = client.stream_chat(
+            [{"role": "user", "content": "hi"}],
+            on_reasoning=reasoning.append,
+            on_content=content.append,
+        )
 
         self.assertEqual(result, "Hello")
         self.assertEqual(reasoning, [])

@@ -75,9 +75,6 @@ MAX_RETRIES: int = 5
 # never written inside the isolated tool environment.
 PROJECT_ROOT: Path = runtime_data_root()
 
-# Plain-text Markdown log containing LLM prompts and responses.
-RESPONSE_LOG_PATH: Path = PROJECT_ROOT / "response.md"
-
 # Structured JSONL event log (one JSON object per line).
 EVENTS_LOG_PATH: Path = PROJECT_ROOT / "events.jsonl"
 

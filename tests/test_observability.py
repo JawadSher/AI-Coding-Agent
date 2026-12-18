@@ -95,7 +95,6 @@ class EventLogTests(unittest.TestCase):
     def test_user_input_records_request_and_run_approval(self) -> None:
         with (
             patch("builtins.input", side_effect=["fix app.py", "yes"]),
-            patch("coding_agent.graph.nodes.reset_response_log"),
             patch("coding_agent.graph.nodes.reset_events"),
         ):
             user_input(AgentState())
@@ -149,7 +148,6 @@ class EventLogTests(unittest.TestCase):
                     {"execution_status": "exited"},
                 ],
             ),
-            patch("coding_agent.cli.reset_response_log"),
             redirect_stdout(io.StringIO()),
         ):
             main()

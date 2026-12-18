@@ -429,7 +429,7 @@ def render_task_summary(state) -> None:
             console.print(
                 Text(f"... and {len(state.change_summary) - 5} more", style="muted")
             )
-    console.print(Text("Full details: response.md  |  events.jsonl", style="muted"))
+    console.print(Text("Full details: events.jsonl", style="muted"))
 
 
 def render_response(message: str, *, heading: str = "") -> None:

@@ -227,7 +227,7 @@ class InstalledToolTests(unittest.TestCase):
             0,
             msg=launched.stdout[-2000:] + launched.stderr[-2000:],
         )
-        self.assertTrue((launch_dir / "response.md").is_file())
+        self.assertFalse((launch_dir / "response.md").exists())
         self.assertTrue((launch_dir / "events.jsonl").is_file())
 
     def test_installed_config_precedence_and_packaged_runtime_assets(self) -> None:

@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
-import unittest
 import json
+import os
 import tempfile
+import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
+from coding_agent import config as agent_config
+from coding_agent.graph import nodes
 from coding_agent.llm import LLMClient
 from coding_agent.graph.nodes import (
     append_task_summary,
@@ -17,6 +22,7 @@ from coding_agent.graph.nodes import (
     request_approval,
 )
 from coding_agent.state import AgentState
+from coding_agent.tools.registry import REGISTRY
 from coding_agent.tools.terminal import run_tests
 
 
@@ -114,9 +120,6 @@ class LLMOutputTests(unittest.TestCase):
 
         with (
             patch("coding_agent.llm.Groq", _StreamingGroq),
-            patch("coding_agent.llm.start_streamed_response"),
-            patch("coding_agent.llm.append_stream_chunk"),
-            patch("coding_agent.llm.finish_streamed_response"),
             redirect_stdout(terminal),
         ):
             client = LLMClient(api_key="test-key")
@@ -193,6 +196,101 @@ class LLMOutputTests(unittest.TestCase):
             self.assertEqual(state.approved_operations, [])
             self.assertEqual(state.approval_status, "approved")
             approval.assert_not_called()
+
+
+class _FakeGroq:
+    """Minimal Groq stand-in for non-streaming and streaming completions."""
+
+    def __init__(self, *args, **kwargs):
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs):
+        if kwargs.get("stream"):
+            return iter(
+                [
+                    SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(
+                                    reasoning="private thoughts", content="Hel"
+                                )
+                            )
+                        ]
+                    ),
+                    SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                delta=SimpleNamespace(reasoning=None, content="lo")
+                            )
+                        ]
+                    ),
+                ]
+            )
+        message = SimpleNamespace(content="ok", tool_calls=[])
+        choice = SimpleNamespace(message=message, finish_reason="stop")
+        return SimpleNamespace(choices=[choice])
+
+
+class LegacyResponseLogRemovalTests(unittest.TestCase):
+    def test_response_log_module_and_config_path_are_removed(self) -> None:
+        self.assertIsNone(importlib.util.find_spec("coding_agent.response_log"))
+        self.assertFalse(hasattr(agent_config, "RESPONSE_LOG_PATH"))
+        self.assertFalse(hasattr(nodes, "reset_response_log"))
+
+    def test_llm_calls_do_not_create_response_md(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            previous_cwd = os.getcwd()
+            os.chdir(temp_dir)
+            try:
+                with patch("coding_agent.llm.Groq", _FakeGroq):
+                    client = LLMClient(api_key="test-key")
+                    self.assertEqual(
+                        client.chat([{"role": "user", "content": "hi"}]), "ok"
+                    )
+                    self.assertEqual(
+                        client.structured_chat(
+                            [{"role": "user", "content": "hi"}], dict
+                        ),
+                        "ok",
+                    )
+                    result = client.chat_with_tools(
+                        [{"role": "user", "content": "hi"}],
+                        REGISTRY.openai_tools(names=["read_file"]),
+                    )
+                    self.assertEqual(result["content"], "ok")
+                    chunks: list[str] = []
+                    self.assertEqual(
+                        client.stream_chat(
+                            [{"role": "user", "content": "hi"}],
+                            on_content=chunks.append,
+                        ),
+                        "Hello",
+                    )
+                    self.assertEqual(chunks, ["Hel", "lo"])
+            finally:
+                os.chdir(previous_cwd)
+            self.assertFalse((Path(temp_dir) / "response.md").exists())
+
+    def test_user_input_leaves_existing_response_md_untouched(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            stale = Path(temp_dir) / "response.md"
+            stale.write_text("legacy transcript\n", encoding="utf-8")
+            original = stale.read_bytes()
+            previous_cwd = os.getcwd()
+            os.chdir(temp_dir)
+            try:
+                with (
+                    patch(
+                        "coding_agent.graph.nodes.prompt_input", return_value="Hi"
+                    ),
+                    patch("coding_agent.graph.nodes.reset_events"),
+                    patch("coding_agent.graph.nodes.emit_event"),
+                    redirect_stdout(io.StringIO()),
+                ):
+                    nodes.user_input(AgentState())
+            finally:
+                os.chdir(previous_cwd)
+            self.assertEqual(stale.read_bytes(), original)
 
 
 if __name__ == "__main__":

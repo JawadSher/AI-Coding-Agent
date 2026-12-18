@@ -341,9 +341,10 @@ class FinalReportTests(unittest.TestCase):
             "Tests executed: no (status: not_run)",
             "Issues: bad.py: boom",
             "Rejected: 1  |  Skipped: 1",
-            "Full details: response.md",
+            "Full details: events.jsonl",
         ):
             self.assertIn(expected, text)
+        self.assertNotIn("Full details: response.md", text)
         self.assertNotIn("Tests passed", text)
 
     def test_report_shows_passed_tests_only_when_executed(self) -> None:

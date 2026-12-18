@@ -72,10 +72,10 @@ def source_checkout_root() -> Path | None:
 
 
 def runtime_data_root() -> Path:
-    """Return where response.md and events.jsonl should be written.
+    """Return where events.jsonl should be written.
 
     Source checkouts keep the historical repository-root behavior. Installed
-    packages write logs in the current working directory instead of the
-    read-only/isolated tool environment.
+    packages write the event log in the current working directory instead of
+    the read-only/isolated tool environment.
     """
     return source_checkout_root() or Path.cwd()

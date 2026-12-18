@@ -140,7 +140,6 @@ class UserInputRoutingTests(unittest.TestCase):
         state = AgentState()
         with (
             patch.object(nodes, "prompt_input", return_value="Hi how are you?") as ask,
-            patch.object(nodes, "reset_response_log"),
             patch.object(nodes, "reset_events"),
             patch.object(nodes, "emit_event") as emit,
         ):
@@ -165,7 +164,6 @@ class UserInputRoutingTests(unittest.TestCase):
             patch.object(
                 nodes, "prompt_input", side_effect=["fix app.py", "yes"]
             ) as ask,
-            patch.object(nodes, "reset_response_log"),
             patch.object(nodes, "reset_events"),
             patch.object(nodes, "emit_event"),
         ):
@@ -287,7 +285,6 @@ class ConversationGraphIntegrationTests(unittest.TestCase):
         with (
             patch.object(nodes, "prompt_input", return_value="Hi how are you?") as ask,
             patch.object(nodes, "LLMClient", return_value=fake),
-            patch.object(nodes, "reset_response_log"),
             patch.object(nodes, "reset_events"),
             patch.object(nodes, "emit_event"),
             patch.object(
