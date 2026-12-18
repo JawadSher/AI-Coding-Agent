@@ -42,6 +42,7 @@ from ..state import (
     AgentState,
     ApplyOutcome,
     ProposalOutcome,
+    reset_task_state,
 )
 from ..tools import edit_ops, file_ops, terminal, web
 from ..verification import verify_changes
@@ -2029,53 +2030,11 @@ def prepare_next_task(state: AgentState) -> AgentState:
         return state
 
     next_task = state.pending_tasks.pop(0)
+    reset_task_state(state)
     state.user_request = next_task
-    state.project_directory = None
-    state.current_file = None
-    state.error_message = None
-    state.root_cause = None
-    state.relevant_code_snippets = []
-    state.research_results = []
-    state.proposed_changes = None
-    state.approved_operations = []
-    state.approval_receipts = []
-    state.planned_operations = []
-    state.operation_status = "pending"
-    state.modified_files = []
-    state.deleted_paths = []
-    # Keep the session change journal across sub-tasks so rollback can undo
-    # every change this session made, not only the most recent sub-task.
-    state.rollback_result = {}
-    state.validation_errors = []
-    state.agent_findings = ""
-    state.direct_response = ""
-    state.agent_steps = 0
-    state.project_instructions = ""
-    state.mentioned_files = []
-    state.project_profile = {}
-    state.project_languages = []
-    state.project_frameworks = []
-    state.package_managers = []
-    state.important_directories = []
-    state.test_commands = []
-    state.build_commands = []
-    state.git_status = ""
-    state.retrieved_code = []
-    state.inspected_files = []
-    state.context_compactions = 0
-    state.context_tokens = 0
-    state.test_results = None
-    state.validation_status = "pending"
-    state.verification_steps = []
-    state.verification_diff = ""
-    state.tests_executed = False
-    state.tests_status = "not_run"
-    state.lint_status = "not_configured"
-    state.lint_results = ""
-    state.agent_loop_outcome = AgentLoopOutcome.PENDING.value
-    state.proposal_outcome = ProposalOutcome.PENDING.value
-    state.apply_outcome = ApplyOutcome.PENDING.value
     state.execution_status = "running_next_task"
+    # Kept across the reset: session change journal/change_summary/session
+    # allowlist/mode settings and the remaining pending_tasks queue.
     append_task_summary(
         state,
         f"Completed previous sub-task; starting next sub-task: {next_task}",

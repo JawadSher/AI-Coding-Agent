@@ -100,3 +100,26 @@ Status legend: `Accepted`, `Proposed`, `Superseded`.
   matching; safeguard stops cannot trigger additional LLM edit calls; existing
   mode restrictions, approval receipts, rollback, terminal status text, and
   event payloads remain intact.
+
+## ADR-008 — Per-task state is reset from one authoritative field inventory
+
+- **Status:** Accepted (2026-12-18, Task T-003)
+- **Context:** `prepare_next_task()` manually reset a long list of fields but
+  omitted `dependency_info`, so `target_file` and stale discovery entries
+  leaked into later sub-tasks. CLI initial-state construction duplicated model
+  defaults, allowing the two paths to drift.
+- **Decision:** `state.py` owns the field inventory. Only documented
+  session-scoped fields survive a sub-task boundary: `agent_mode`,
+  `permission_mode`, `max_retries`, `session_allowlist`, `change_journal`,
+  `change_summary`, and the remaining `pending_tasks` queue. Every other
+  `AgentState` field is per-task and resets from fresh model defaults.
+  `initial_task_state()` derives the CLI initial dict from those defaults, and
+  `reset_task_state()` resets all per-task fields in place; both
+  `cli.create_initial_state()` and `nodes.prepare_next_task()` use these
+  helpers. `created_files`, `rejected_operations`, and `skipped_operations`
+  are per-task current-report fields; session change history stays in
+  `change_journal`/`change_summary`.
+- **Consequences:** New `AgentState` fields default to per-task reset unless
+  explicitly added to the session inventory. Clearing `dependency_info` per
+  task removes `target_file` and stale discovery entries while the journal,
+  session allowlist, modes, and pending queue persist as intended.

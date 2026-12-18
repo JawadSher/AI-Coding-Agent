@@ -1,10 +1,43 @@
 # Test Matrix
 
-Last updated: 2026-12-18 (after T-002)
+Last updated: 2026-12-18 (after T-003)
 
 ## Latest execution results
 
-### Full suite (T-002, latest)
+### Full suite (T-003, latest)
+
+Command:
+
+```bash
+uv run python -m unittest discover -s tests
+```
+
+Result: **Ran 365 tests in 52.029s — FAILED (failures=5, skipped=2)**.
+358 tests passed. The only 5 failures are the same pre-existing
+`tests/test_ui.py` baseline failures:
+
+- `PromptTests.test_composer_rows_are_responsive_and_capped`
+- `PromptTests.test_composer_window_stays_content_sized_and_centered`
+- `PromptTests.test_main_composer_frame_and_slash_completion`
+- `PromptTests.test_terminal_enter_submits_and_control_enter_inserts_newline`
+- `RenderTests.test_header_shows_exit_options_and_commands`
+
+All non-UI suites pass, including the 7 new tests in
+`tests/test_task_state_reset.py`.
+
+### Targeted checks (T-003)
+
+- `uv run python -m unittest tests.test_task_state_reset -v` → **OK**
+  (7 tests, 0.714s).
+- Combined targeted run of `tests.test_task_state_reset`,
+  `tests.test_validation_loop`, `tests.test_agent_modes`,
+  `tests.test_workflow_outcomes`, `tests.test_file_safety`,
+  `tests.test_cli_loop`, `tests.test_verification`,
+  `tests.test_observability`, `tests.test_architecture`,
+  `tests.test_conversation_routing`, `tests.test_context_engineering`, and
+  `tests.test_target_file_extraction` → **OK** (138 tests, 8.619s, 2 skipped).
+
+### Full suite (T-002, historical)
 
 Command:
 
@@ -25,7 +58,7 @@ Result: **Ran 358 tests in 57.727s — FAILED (failures=5, skipped=2)**.
 All non-UI suites pass, including the 16 new tests in
 `tests/test_workflow_outcomes.py`.
 
-### Targeted checks (T-002)
+### Targeted checks (T-002, historical)
 
 - `uv run python -m unittest tests.test_workflow_outcomes -v` → **OK**
   (16 tests).
@@ -127,12 +160,24 @@ pre-existing console/terminal-width environment failures, unrelated to T-001.
 | T2-16 | Safeguard stop with already-applied changes routes to validation | `BoundedLoopGraphTests::test_limit_with_applied_changes_routes_to_validation` | File exists, validation passed, 0 chat calls | Pass |
 | T2-17 | Agent-loop node records explicit outcome alongside display status | `tests/test_agent_loop.py::AgentLoopTests` | completed/failed/skipped outcomes asserted | Pass |
 
+## T-003 behavior coverage (new/changed)
+
+| ID | Behavior / requirement | Test location | Expected | Status |
+|---|---|---|---|---|
+| T3-01 | Authoritative inventory classifies every `AgentState` field and documents exact session-scoped fields | `tests/test_task_state_reset.py::StateInventoryAndResetTests::test_field_inventory_classifies_every_agent_state_field` | Session and task field sets are disjoint and cover all model fields | Pass |
+| T3-02 | Resetting task state clears every per-task field while preserving journal, summary, allowlist, queue, modes, and retry config | `StateInventoryAndResetTests::test_reset_task_state_clears_all_task_fields_and_preserves_session_fields` | All task fields equal fresh defaults; session objects preserved | Pass |
+| T3-03 | `prepare_next_task` clears stale `dependency_info`/`target_file` and every other per-task field | `StateInventoryAndResetTests::test_prepare_next_task_clears_stale_discovery_and_task_state` | Discovery dict empty, current/project paths cleared, stale lists/status/retries reset, boundary summary only | Pass |
+| T3-04 | Multi-sub-task validation loop does not inherit first target file or discovery entries into second sub-task with no target file | `MultiTaskValidationLoopTests::test_second_subtask_does_not_inherit_target_file_or_discovery` | `target_file`/`input_category` absent; fresh profile/languages/retrieved/inspected state only | Pass |
+| T3-05 | CLI initial state derives from authoritative model defaults and covers every persisted field | `InitialStateTests::test_cli_initial_state_matches_authoritative_task_defaults` | Keys match model fields except `change_journal`; all task defaults match; outcomes pending | Pass |
+| T3-06 | CLI initial-state mutable containers are fresh per task | `InitialStateTests::test_cli_initial_state_has_independent_mutable_containers` | Mutating first state does not leak into second | Pass |
+| T3-07 | Full graph across two sub-tasks resets stale target/discovery, preserves session allowlist/journal summary, and runs each task's loop | `MultiTaskGraphTests::test_full_graph_second_subtask_has_no_stale_target_or_discovery` | Second task `target_file`/`input_category` absent; session allowlist and change summary persist; 3 tool requests, 0 chat calls | Pass |
+
 ## Future task coverage (planned)
 
 | Task | Required new tests | Status |
 |---|---|---|
 | T-002 | Explicit route per loop/proposal/apply outcome; no extra solution/edit LLM calls after stopped loop with no changes; all modes | `DONE` (T2-01 through T2-17) |
-| T-003 | Multi-sub-task stale `dependency_info`/target_file regression; session-wide fields preserved | `PENDING` |
+| T-003 | Multi-sub-task stale `dependency_info`/target_file regression; session-wide fields preserved | `DONE` (T3-01 through T3-07) |
 | T-004 | Concurrent/session event retention; read-only log failure non-fatal diagnostic | `PENDING` |
 | T-005 | `MAX_RETRIES` wiring; LLM retry metadata events on transient success/exhaustion | `PENDING` |
 | T-006 | Mentions resolved from different cwd against target project; boundary/secret skips | `PENDING` |

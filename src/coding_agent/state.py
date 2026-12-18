@@ -113,11 +113,11 @@ class AgentState(BaseModel):
         description="Runtime-issued permission/approval receipts for operations",
     )
     modified_files: list[str] = Field(
-        default_factory=list, description="Files modified during this session"
+        default_factory=list, description="Files modified during the current task"
     )
     deleted_paths: list[str] = Field(
         default_factory=list,
-        description="Files/folders deleted during this session (with backups)",
+        description="Files/folders deleted during the current task (with backups)",
     )
     change_journal: Any = Field(
         default=None,
@@ -126,7 +126,7 @@ class AgentState(BaseModel):
     )
     change_summary: list[dict[str, Any]] = Field(
         default_factory=list,
-        description="Compact summary of exact changes tracked for rollback",
+        description="Session-scoped summary of exact changes tracked for rollback",
     )
     rollback_result: dict[str, Any] = Field(
         default_factory=dict,
@@ -164,14 +164,18 @@ class AgentState(BaseModel):
     )
     lint_results: str = Field(default="", description="Linter/formatter output")
     created_files: list[str] = Field(
-        default_factory=list, description="Files created during this session"
+        default_factory=list, description="Files created during the current task"
     )
     rejected_operations: list[str] = Field(
-        default_factory=list, description="Operations rejected by the developer"
+        default_factory=list,
+        description="Operations rejected by the developer for the current task",
     )
     skipped_operations: list[str] = Field(
         default_factory=list,
-        description="Operations skipped because they were denied, invalid, or failed",
+        description=(
+            "Current-task operations skipped because they were denied, invalid, "
+            "or failed"
+        ),
     )
 
     # Retry management
@@ -270,3 +274,61 @@ class AgentState(BaseModel):
     context_tokens: int = Field(
         default=0, description="Estimated context tokens after the last LLM turn"
     )
+
+
+# Authoritative AgentState field inventory. Fields listed here intentionally
+# span sub-tasks: session configuration/permissions, the session rollback
+# journal, and the remaining sub-task queue. Every other AgentState field is
+# per-task and is reset from the model defaults between sub-tasks.
+SESSION_SCOPED_FIELDS: frozenset[str] = frozenset(
+    {
+        # Session configuration and permissions
+        "agent_mode",
+        "permission_mode",
+        "max_retries",
+        "session_allowlist",
+        # Session rollback journal (change_summary mirrors the journal)
+        "change_journal",
+        "change_summary",
+        # Remaining sub-tasks in the current developer request
+        "pending_tasks",
+    }
+)
+TASK_SCOPED_FIELDS: tuple[str, ...] = tuple(
+    name for name in AgentState.model_fields if name not in SESSION_SCOPED_FIELDS
+)
+
+
+def initial_task_state(
+    *,
+    agent_mode: str = "build",
+    permission_mode: str = "ask",
+    max_retries: int = 5,
+) -> dict[str, Any]:
+    """Build the initial state dictionary from the authoritative model defaults.
+
+    ``change_journal`` is an excluded runtime/session object and is omitted so
+    it is created lazily by the graph/runtime on first use.
+    """
+    state = AgentState(
+        agent_mode=agent_mode,
+        permission_mode=permission_mode,
+        max_retries=max_retries,
+    )
+    return {
+        name: getattr(state, name)
+        for name in AgentState.model_fields
+        if name != "change_journal"
+    }
+
+
+def reset_task_state(state: AgentState) -> AgentState:
+    """Reset every per-task field to its model default in place.
+
+    Only ``SESSION_SCOPED_FIELDS`` survive so CLI initial-state construction,
+    multi-sub-task transitions, and future AgentState fields cannot drift.
+    """
+    fresh = AgentState()
+    for name in TASK_SCOPED_FIELDS:
+        setattr(state, name, getattr(fresh, name))
+    return state

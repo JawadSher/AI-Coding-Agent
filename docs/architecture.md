@@ -133,9 +133,12 @@ flowchart TD
     V -->|retry limit| F
 ```
 
-Every state field lives on `AgentState` (`state.py`), a Pydantic model. New
-fields are also added to `cli.create_initial_state()` and reset in
-`prepare_next_task` when they are per-task.
+Every state field lives on `AgentState` (`state.py`), a Pydantic model, with
+an authoritative per-task vs session-scoped inventory. `initial_task_state()`
+derives CLI initial state from the model defaults, and `reset_task_state()`
+resets all per-task fields in `prepare_next_task()` while preserving documented
+session fields (change journal/summary, session allowlist, mode settings, and
+the remaining task queue).
 
 ---
 

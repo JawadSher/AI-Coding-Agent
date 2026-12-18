@@ -19,78 +19,21 @@ from .events import emit_event, set_session_id
 from .graph.builder import graph
 from .modes import normalize_mode
 from .setup_config import run_setup
+from .state import initial_task_state
 
 
 def create_initial_state() -> dict[str, object]:
-    """Create a fresh state for one coding-agent task."""
+    """Create a fresh state for one coding-agent task from model defaults."""
     from .ui.prompts import get_mode, has_mode_override
 
-    return {
-        "user_request": "",
-        "project_directory": None,
-        "current_file": None,
-        "error_message": None,
-        "root_cause": None,
-        "relevant_code_snippets": [],
-        "dependency_info": {},
-        "research_results": [],
-        "task_summary": "",
-        "pending_tasks": [],
-        "proposed_changes": None,
-        "approval_status": "pending",
-        "planned_operations": [],
-        "operation_status": "pending",
-        "approved_operations": [],
-        "approval_receipts": [],
-        "modified_files": [],
-        "deleted_paths": [],
-        "change_summary": [],
-        "rollback_result": {},
-        "test_results": None,
-        "validation_errors": [],
-        "validation_status": "pending",
-        "verification_steps": [],
-        "verification_diff": "",
-        "tests_executed": False,
-        "tests_status": "not_run",
-        "lint_status": "not_configured",
-        "lint_results": "",
-        "created_files": [],
-        "rejected_operations": [],
-        "skipped_operations": [],
-        "retry_count": 0,
-        "max_retries": 5,
-        "execution_status": "running",
-        "agent_loop_outcome": "pending",
-        "proposal_outcome": "pending",
-        "apply_outcome": "pending",
-        "request_intent": "project",
-        "direct_response": "",
-        "agent_findings": "",
-        "agent_steps": 0,
-        "permission_mode": PERMISSION_MODE,
-        "agent_mode": (
+    return initial_task_state(
+        agent_mode=(
             normalize_mode(get_mode())
             if has_mode_override()
             else normalize_mode(AGENT_MODE)
         ),
-        "session_allowlist": [],
-        "project_instructions": "",
-        "mentioned_files": [],
-        "project_profile": {},
-        "project_languages": [],
-        "project_frameworks": [],
-        "package_managers": [],
-        "important_directories": [],
-        "test_commands": [],
-        "build_commands": [],
-        "git_status": "",
-        "git_inspected": False,
-        "retrieved_code": [],
-        "inspected_files": [],
-        "context_compactions": 0,
-        "context_tokens": 0,
-    }
+        permission_mode=PERMISSION_MODE,
+    )
 
 
 def _result_value(result: object, key: str, default: object = None) -> object:

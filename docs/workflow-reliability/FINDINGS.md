@@ -33,7 +33,7 @@
 | F-001 | T-001 (Phase 1: remove `response.md` logging) | `DONE` (see `PROGRESS.md`) |
 | F-010 | T-001 (Phase 1: update active docs/tests/UI) | `DONE` (see `PROGRESS.md`) |
 | F-004, F-005 | T-002 (explicit outcomes and bounded loop fallback) | `DONE` (see `PROGRESS.md`) |
-| F-003 | T-003 | `PENDING` |
+| F-003 | T-003 (centralized per-task reset) | `DONE` (see `PROGRESS.md`) |
 | F-002, F-009 | T-004 | `PENDING` |
 | F-006, F-008 | T-005 | `PENDING` |
 | F-007 | T-006 | `PENDING` |
@@ -46,8 +46,5 @@ they are not counted as confirmed bugs until reproduced.
 
 - `log_section` labels remain useful as UI spinner/progress labels; after T-001
   they no longer imply any file persistence.
-- `prepare_next_task()` keeps `created_files`, `rejected_operations`, and
-  `skipped_operations` across sub-tasks; verify whether those are intentionally
-  session-scoped or stale before changing them.
 - Historical upgrade documents (`UPGRADES.md`, `UPGRADE_PROGRESS.md`) retain
   `response.md` mentions as history; they are not active behavior documentation.

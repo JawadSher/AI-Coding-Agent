@@ -8,7 +8,7 @@ Last updated: 2026-12-18
 |---|---|---|---|---|
 | T-001 | Phase 1: Remove legacy `response.md` transcript logging | `DONE` | 2026-12-18 | Removed `response_log.py`, config path, all writes/reset calls, UI/docs/test references; added regression tests. Full suite: 335 passed, 5 pre-existing `test_ui` failures (also fail at HEAD `36ae1a0`), 2 skipped. |
 | T-002 | Explicit workflow outcomes and bounded loop fallback | `DONE` | 2026-12-18 | Added typed loop/proposal/apply outcomes; routed every outcome without parsing display status; stopped no-change loops terminate without proposal/edit LLM calls and stopped changed loops validate. Targeted 153 tests passed; full suite 353 passed, same 5 baseline `test_ui` failures, 2 skipped. |
-| T-003 | Reset per-task workflow state safely between sub-tasks | `PENDING` | — | Depends on T-002. |
+| T-003 | Reset per-task workflow state safely between sub-tasks | `DONE` | 2026-12-18 | Centralized task defaults/reset in `state.py`; CLI and `prepare_next_task` now share model-derived defaults; clears `dependency_info`/`target_file` and all other per-task fields while preserving documented session fields. Added 7 tests; full suite 358 passed, same 5 baseline `test_ui` failures, 2 skipped. |
 | T-004 | Session-safe event logging and non-fatal diagnostics | `PENDING` | — | Depends on T-003. |
 | T-005 | Wire retry configuration and emit retry metadata | `PENDING` | — | Depends on T-004. |
 | T-006 | Resolve `@mentions` against the approved project directory | `PENDING` | — | Depends on T-005. |
@@ -86,7 +86,50 @@ Last updated: 2026-12-18
 - Added ADR-007 and updated `FINDINGS.md` mapping, `TEST_MATRIX.md`,
   `PROGRESS.md`, and `SESSION_HANDOFF.md`.
 
+### 2026-12-18 — T-003 (DONE)
+
+- Finding F-003 mapped to T-003 and completed.
+- Implementation completed:
+  - added authoritative field inventory in `state.py`:
+    `SESSION_SCOPED_FIELDS` covers only session configuration/permissions
+    (`agent_mode`, `permission_mode`, `max_retries`, `session_allowlist`),
+    the session rollback journal (`change_journal`, `change_summary`), and the
+    remaining sub-task queue (`pending_tasks`); every other `AgentState` field
+    is per-task;
+  - added `initial_task_state()` to build CLI initial dicts from the model
+    defaults and `reset_task_state()` to reset every per-task field in place,
+    so `cli.create_initial_state()` and `nodes.prepare_next_task()` share one
+    source of truth and new fields default to per-task reset;
+  - `prepare_next_task()` now resets all per-task state, including
+    `dependency_info` (clearing `target_file` and all discovery entries),
+    `current_file`, approval/operation state, created/modified/deleted lists,
+    rejected/skipped operations, retry state, task summary, context discovery
+    fields, and T-002 outcomes, while preserving the journal, session
+    allowlist, mode settings, and pending task queue;
+  - classified `created_files`, `rejected_operations`, and
+    `skipped_operations` as per-task fields and updated their descriptions;
+    session change history remains in `change_journal`/`change_summary`;
+  - added `tests/test_task_state_reset.py` with inventory/reset unit tests,
+    stale `dependency_info`/`target_file` multi-task validation-loop coverage,
+    CLI initial-state drift/independence tests, and a full-graph two-sub-task
+    regression test.
+- Verification:
+  - `uv run python -m unittest tests.test_task_state_reset -v`: Ran 7 tests —
+    OK.
+  - Combined targeted suites (`test_task_state_reset`, `test_validation_loop`,
+    `test_agent_modes`, `test_workflow_outcomes`, `test_file_safety`,
+    `test_cli_loop`, `test_verification`, `test_observability`,
+    `test_architecture`, `test_conversation_routing`,
+    `test_context_engineering`, `test_target_file_extraction`): Ran 138 tests —
+    OK (skipped=2).
+  - `uv run python -m unittest discover -s tests`: Ran 365 tests in 52.029s —
+    FAILED (failures=5, skipped=2); 358 passed. The only 5 failures are the
+    same pre-existing `tests/test_ui.py` baseline failures; all non-UI suites
+    pass.
+- Added ADR-008 and updated `docs/architecture.md`, `FINDINGS.md` mapping,
+  `TEST_MATRIX.md`, `PROGRESS.md`, and `SESSION_HANDOFF.md`.
+
 ## Next task
 
-**T-003 — Reset per-task workflow state safely between sub-tasks** (`PENDING`).
-Do not start it in the T-002 session.
+**T-004 — Session-safe event logging and non-fatal diagnostics** (`PENDING`).
+Do not start it in the T-003 session.
